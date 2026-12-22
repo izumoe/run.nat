@@ -104,15 +104,15 @@
 			</Card.Root>
 		</div>
 	{:else}
-		<header class="sticky top-0 z-20 border-b border-border bg-background/90 backdrop-blur">
-			<div class="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-3 px-5 py-2.5 sm:h-14 sm:flex-nowrap sm:py-0">
-				<div class="flex min-w-0 items-center gap-4">
+		<header class="sticky top-0 z-30 border-b border-border bg-background">
+			<div class="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-x-3 gap-y-2 px-5 py-2.5 sm:h-14 sm:flex-nowrap sm:py-0">
+				<div class="flex min-w-0 flex-wrap items-center gap-x-4 gap-y-1.5 sm:flex-nowrap">
 					<a href="/dash" class="inline-flex shrink-0 items-center gap-2 text-sm font-semibold tracking-tight text-foreground no-underline">
 						<span class="inline-block size-2 rounded-[2px] bg-orange-600"></span>
 						<span>{data.siteTitle}</span>
 						<Badge variant="secondary" class="text-[11px]">dash</Badge>
 					</a>
-					<nav class="flex items-center gap-1 overflow-x-auto" aria-label="Dashboard sections">
+					<nav class="flex flex-wrap items-center gap-1" aria-label="Dashboard sections">
 						<a
 							href={tabHref('overview')}
 							class="whitespace-nowrap rounded-md px-2.5 py-1.5 text-xs font-medium transition-colors {(!isWorkoutDetail && currentTab === 'overview') ? 'bg-muted text-foreground' : 'text-muted-foreground hover:bg-muted/60 hover:text-foreground'}"

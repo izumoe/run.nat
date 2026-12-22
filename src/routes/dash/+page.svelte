@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { goto } from '$app/navigation';
 	import BarChart from '#lib/components/dash/BarChart.svelte';
+	import { sourceChartColor } from '#lib/components/dash/chart-utils';
 	import LineChart from '#lib/components/dash/LineChart.svelte';
 	import SleepHypnogram from '#lib/components/dash/SleepHypnogram.svelte';
 	import SleepStagesChart from '#lib/components/dash/SleepStagesChart.svelte';
@@ -36,7 +37,8 @@
 	const SLEEP_PAGE_SIZE = 14;
 
 	let selectedSleepDate = $state<string | null>(null);
-	let selectedSleepSource = $state<string | null>(null);
+	let hiddenSleepSources = $state<string[]>([]);
+	let hiddenVitalSources = $state<string[]>([]);
 	let workoutTypeFilter = $state<string>('all');
 	let workoutSortCol = $state<WorkoutSortCol>('date');
 	let workoutSortDir = $state<'asc' | 'desc'>('desc');
@@ -48,13 +50,31 @@
 
 	function selectSleepNight(date: string) {
 		selectedSleepDate = date;
-		selectedSleepSource = null;
+		hiddenSleepSources = [];
 	}
+
+	function toggleSleepSource(src: string) {
+		hiddenSleepSources = hiddenSleepSources.includes(src)
+			? hiddenSleepSources.filter((s) => s !== src)
+			: [...hiddenSleepSources, src];
+	}
+
+	function toggleVitalSource(src: string) {
+		hiddenVitalSources = hiddenVitalSources.includes(src)
+			? hiddenVitalSources.filter((s) => s !== src)
+			: [...hiddenVitalSources, src];
+	}
+
+	const querySource = $derived(data.authed ? data.query.source : '');
+	$effect(() => {
+		void querySource;
+		hiddenVitalSources = [];
+	});
 
 	$effect(() => {
 		if (data.authed && data.selectedNight) {
 			selectedSleepDate = data.selectedNight;
-			selectedSleepSource = null;
+			hiddenSleepSources = [];
 		}
 	});
 
@@ -70,17 +90,116 @@
 
 	const hypnogramOptions = $derived(
 		activeSleepNight
-			? [activeSleepNight, ...activeSleepNight.siblings].sort((a, b) => a.source.localeCompare(b.source))
+			? [activeSleepNight, ...activeSleepNight.siblings]
+					.sort((a, b) => a.source.localeCompare(b.source))
+					.map((opt, idx) => ({ ...opt, color: sourceChartColor(opt.source, idx) }))
 			: []
 	);
 
-	const activeHypnogramSession = $derived.by(() => {
-		if (!activeSleepNight) return null;
-		if (selectedSleepSource) {
-			const match = hypnogramOptions.find((o) => o.source === selectedSleepSource);
-			if (match) return match;
+	const visibleHypnogramSessions = $derived(
+		hypnogramOptions.filter((o) => !hiddenSleepSources.includes(o.source))
+	);
+
+	const hypnogramWindowStartMs = $derived(
+		visibleHypnogramSessions.length > 0
+			? Math.min(...visibleHypnogramSessions.map((o) => Date.parse(o.start_time)))
+			: undefined
+	);
+
+	const hypnogramWindowEndMs = $derived(
+		visibleHypnogramSessions.length > 0
+			? Math.max(...visibleHypnogramSessions.map((o) => Date.parse(o.end_time)))
+			: undefined
+	);
+
+	const vitalOverlaySources = $derived.by(() => {
+		if (!data.authed || data.query.source !== 'all') return [];
+		const keys = Object.keys(data.daily.vitalsBySource);
+		return keys.length > 1 ? keys.map((src, idx) => ({ source: src, color: sourceChartColor(src, idx) })) : [];
+	});
+
+	const rhrOverlaySeries = $derived.by(() => {
+		if (!data.authed) return [];
+		if (vitalOverlaySources.length > 1) {
+			return vitalOverlaySources
+				.filter((s) => data.daily.vitalsBySource[s.source]?.resting_hr.some((v) => v !== null))
+				.filter((s) => !hiddenVitalSources.includes(s.source))
+				.map((s) => ({
+					key: `rhr-${s.source}`,
+					label: s.source,
+					color: s.color,
+					maxGap: 5,
+					values: data.daily.vitalsBySource[s.source].resting_hr,
+					tickFormat: (v: number) => String(Math.round(v)),
+					format: (v: number) => `${Math.round(v)} bpm`
+				}));
 		}
-		return activeSleepNight;
+		return [
+			{
+				key: 'rhr',
+				label: 'RHR',
+				color: 'var(--chart-5)',
+				values: data.daily.points.map((p) => p.resting_hr),
+				tickFormat: (v: number) => String(Math.round(v)),
+				format: (v: number) => `${Math.round(v)} bpm`
+			}
+		];
+	});
+
+	const hrvOverlaySeries = $derived.by(() => {
+		if (!data.authed) return [];
+		if (vitalOverlaySources.length > 1) {
+			return vitalOverlaySources
+				.filter((s) => data.daily.vitalsBySource[s.source]?.hrv_ms.some((v) => v !== null))
+				.filter((s) => !hiddenVitalSources.includes(s.source))
+				.map((s) => ({
+					key: `hrv-${s.source}`,
+					label: s.source === 'apple' ? 'apple (SDNN)' : s.source === 'fitbit' ? 'fitbit (RMSSD)' : s.source,
+					color: s.color,
+					maxGap: 5,
+					values: data.daily.vitalsBySource[s.source].hrv_ms,
+					tickFormat: (v: number) => String(Math.round(v)),
+					format: (v: number) => `${v.toFixed(1)} ms`
+				}));
+		}
+		return [
+			{
+				key: 'hrv',
+				label: 'HRV',
+				color: 'var(--chart-2)',
+				values: data.daily.points.map((p) => p.hrv_ms),
+				tickFormat: (v: number) => String(Math.round(v)),
+				format: (v: number) => `${v.toFixed(1)} ms`
+			}
+		];
+	});
+
+	const vo2OverlaySeries = $derived.by(() => {
+		if (!data.authed) return [];
+		if (vitalOverlaySources.length > 1) {
+			return vitalOverlaySources
+				.filter((s) => data.daily.vitalsBySource[s.source]?.vo2_max.some((v) => v !== null))
+				.filter((s) => !hiddenVitalSources.includes(s.source))
+				.map((s) => ({
+					key: `vo2-${s.source}`,
+					label: s.source,
+					color: s.color,
+					maxGap: 5,
+					values: data.daily.vitalsBySource[s.source].vo2_max,
+					tickFormat: (v: number) => v.toFixed(1),
+					format: (v: number) => v.toFixed(1)
+				}));
+		}
+		return [
+			{
+				key: 'vo2',
+				label: 'VO₂ max',
+				color: 'var(--chart-3)',
+				values: data.daily.points.map((p) => p.vo2_max),
+				tickFormat: (v: number) => v.toFixed(1),
+				format: (v: number) => v.toFixed(1)
+			}
+		];
 	});
 
 	const fmtUtcClock = (iso: string) => iso.slice(11, 16);
@@ -506,42 +625,75 @@
 			</Card.Content>
 		</Card.Root>
 
-		{#if activeSleepNight && activeHypnogramSession}
+		{#if activeSleepNight}
 			<Card.Root>
 				<Card.Header>
 					<Card.Title>Hypnogram — {activeSleepNight.date}</Card.Title>
 					<Card.Description>
-						{fmtDurationHM(activeHypnogramSession.duration_sec)} asleep ·
-						Deep {fmtDurationHM(activeHypnogramSession.deep_sec)} ·
-						REM {fmtDurationHM(activeHypnogramSession.rem_sec)} ·
-						Light {fmtDurationHM(activeHypnogramSession.light_sec)} ·
-						Awake {fmtDurationHM(activeHypnogramSession.awake_sec)}
-						{#if activeHypnogramSession.efficiency_pct !== null} · {activeHypnogramSession.efficiency_pct}% eff{/if}
+						{#if visibleHypnogramSessions.length === 1}
+							{fmtDurationHM(visibleHypnogramSessions[0].duration_sec)} asleep ·
+							Deep {fmtDurationHM(visibleHypnogramSessions[0].deep_sec)} ·
+							REM {fmtDurationHM(visibleHypnogramSessions[0].rem_sec)} ·
+							Light {fmtDurationHM(visibleHypnogramSessions[0].light_sec)} ·
+							Awake {fmtDurationHM(visibleHypnogramSessions[0].awake_sec)}
+							{#if visibleHypnogramSessions[0].efficiency_pct !== null} · {visibleHypnogramSessions[0].efficiency_pct}% eff{/if}
+						{:else if visibleHypnogramSessions.length > 1}
+							{visibleHypnogramSessions.length} sources stacked on a shared UTC timeline · click chips to toggle
+						{:else}
+							Select a source chip to display its hypnogram
+						{/if}
 					</Card.Description>
-					<Card.Action>
+					<Card.Action class="no-print">
 						{#if hypnogramOptions.length > 1}
-							<div class="no-print inline-flex items-center gap-0.5 rounded-lg border border-border bg-muted p-0.5" role="group" aria-label="Hypnogram source">
+							<div class="flex flex-wrap items-center gap-1.5" role="group" aria-label="Toggle hypnogram sources">
 								{#each hypnogramOptions as opt}
 									<button
 										type="button"
-										class="cursor-pointer rounded-md px-2.5 py-1 text-xs font-medium whitespace-nowrap transition-colors {activeHypnogramSession.source === opt.source ? 'bg-background text-foreground shadow-xs' : 'text-muted-foreground hover:text-foreground'}"
-										onclick={() => {
-											selectedSleepSource = opt.source;
-										}}
-									>{opt.source}</button>
+										aria-pressed={!hiddenSleepSources.includes(opt.source)}
+										onclick={() => toggleSleepSource(opt.source)}
+										class="inline-flex cursor-pointer items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-xs font-medium whitespace-nowrap transition-colors {!hiddenSleepSources.includes(opt.source) ? 'border-border bg-secondary text-secondary-foreground' : 'border-border/60 bg-transparent text-muted-foreground opacity-60 hover:opacity-90'}"
+									>
+										<span
+											class="inline-block size-2 rounded-full"
+											style={!hiddenSleepSources.includes(opt.source) ? `background:${opt.color};` : `border:1.5px solid ${opt.color};`}
+										></span>
+										<span>{opt.source}</span>
+									</button>
 								{/each}
 							</div>
 						{:else}
-							<Badge variant="outline">{activeHypnogramSession.source}</Badge>
+							<Badge variant="outline">{activeSleepNight.source}</Badge>
 						{/if}
 					</Card.Action>
 				</Card.Header>
-				<Card.Content>
-					<SleepHypnogram
-						stages={activeHypnogramSession.stages}
-						startTime={activeHypnogramSession.start_time}
-						endTime={activeHypnogramSession.end_time}
-					/>
+				<Card.Content class="space-y-4">
+					{#if visibleHypnogramSessions.length === 0}
+						<div class="py-8 text-center text-sm text-muted-foreground">Select a source chip above to show its hypnogram.</div>
+					{:else}
+						{#each visibleHypnogramSessions as ses}
+							<div class="space-y-1.5">
+								{#if visibleHypnogramSessions.length > 1}
+									<div class="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground tabular-nums">
+										<span class="inline-flex items-center gap-1.5 font-medium text-foreground">
+											<span class="inline-block size-2 rounded-full" style="background:{ses.color};"></span>
+											<span>{ses.source}</span>
+										</span>
+										<span>
+											{fmtUtcClock(ses.start_time)}–{fmtUtcClock(ses.end_time)} UTC · {fmtDurationHM(ses.duration_sec)} asleep
+											{#if ses.efficiency_pct !== null} · {ses.efficiency_pct}% eff{/if}
+										</span>
+									</div>
+								{/if}
+								<SleepHypnogram
+									stages={ses.stages}
+									startTime={ses.start_time}
+									endTime={ses.end_time}
+									windowStartMs={hypnogramWindowStartMs}
+									windowEndMs={hypnogramWindowEndMs}
+								/>
+							</div>
+						{/each}
+					{/if}
 				</Card.Content>
 			</Card.Root>
 
@@ -549,7 +701,7 @@
 				<Card.Root>
 					<Card.Header>
 						<Card.Title>Multi-Source Sleep Comparison</Card.Title>
-						<Card.Description>Overlapping recordings for {activeSleepNight.date}; click a row to switch the hypnogram above</Card.Description>
+						<Card.Description>Overlapping recordings for {activeSleepNight.date}; click a row to toggle its hypnogram track above</Card.Description>
 					</Card.Header>
 					<Card.Content>
 						<Table.Root class="tabular-nums">
@@ -568,10 +720,8 @@
 							<Table.Body>
 								{#each hypnogramOptions as opt}
 									<Table.Row
-										class="cursor-pointer {activeHypnogramSession.source === opt.source ? 'bg-muted/70' : ''}"
-										onclick={() => {
-											selectedSleepSource = opt.source;
-										}}
+										class="cursor-pointer transition-opacity {!hiddenSleepSources.includes(opt.source) ? 'bg-muted/70' : 'opacity-65'}"
+										onclick={() => toggleSleepSource(opt.source)}
 									>
 										<Table.Cell>
 											<Badge variant={opt.source === activeSleepNight.source ? 'secondary' : 'outline'}>{opt.source}</Badge>
@@ -705,21 +855,35 @@
 			<Card.Root>
 				<Card.Header>
 					<Card.Title>Resting Heart Rate</Card.Title>
-					<Card.Description>Beats per minute</Card.Description>
+					<Card.Description>
+						{vitalOverlaySources.length > 1 ? 'Beats per minute · click chips to toggle sensors' : 'Beats per minute'}
+					</Card.Description>
+					{#if vitalOverlaySources.length > 1}
+						<Card.Action class="no-print">
+							<div class="flex flex-wrap items-center gap-1.5" role="group" aria-label="Toggle vital sources">
+								{#each vitalOverlaySources as vs}
+									<button
+										type="button"
+										aria-pressed={!hiddenVitalSources.includes(vs.source)}
+										onclick={() => toggleVitalSource(vs.source)}
+										class="inline-flex cursor-pointer items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-xs font-medium whitespace-nowrap transition-colors {!hiddenVitalSources.includes(vs.source) ? 'border-border bg-secondary text-secondary-foreground' : 'border-border/60 bg-transparent text-muted-foreground opacity-60 hover:opacity-90'}"
+									>
+										<span
+											class="inline-block size-2 rounded-full"
+											style={!hiddenVitalSources.includes(vs.source) ? `background:${vs.color};` : `border:1.5px solid ${vs.color};`}
+										></span>
+										<span>{vs.source}</span>
+									</button>
+								{/each}
+							</div>
+						</Card.Action>
+					{/if}
 				</Card.Header>
 				<Card.Content>
 					<LineChart
 						labels={dailyLabels}
-						series={[
-							{
-								key: 'rhr',
-								label: 'RHR',
-								color: 'var(--chart-5)',
-								values: dailyPts.map((p) => p.resting_hr),
-								tickFormat: (v) => String(Math.round(v)),
-								format: (v) => `${Math.round(v)} bpm`
-							}
-						]}
+						series={rhrOverlaySeries}
+						emptyText={vitalOverlaySources.length > 1 ? 'Select a source chip above to show this curve.' : 'No data in this range.'}
 					/>
 				</Card.Content>
 			</Card.Root>
@@ -727,21 +891,35 @@
 			<Card.Root>
 				<Card.Header>
 					<Card.Title>HRV (RMSSD / SDNN)</Card.Title>
-					<Card.Description>Milliseconds</Card.Description>
+					<Card.Description>
+						{vitalOverlaySources.length > 1 ? 'Milliseconds · separate sensor scales overlaid' : 'Milliseconds'}
+					</Card.Description>
+					{#if vitalOverlaySources.length > 1}
+						<Card.Action class="no-print">
+							<div class="flex flex-wrap items-center gap-1.5" role="group" aria-label="Toggle HRV sources">
+								{#each vitalOverlaySources as vs}
+									<button
+										type="button"
+										aria-pressed={!hiddenVitalSources.includes(vs.source)}
+										onclick={() => toggleVitalSource(vs.source)}
+										class="inline-flex cursor-pointer items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-xs font-medium whitespace-nowrap transition-colors {!hiddenVitalSources.includes(vs.source) ? 'border-border bg-secondary text-secondary-foreground' : 'border-border/60 bg-transparent text-muted-foreground opacity-60 hover:opacity-90'}"
+									>
+										<span
+											class="inline-block size-2 rounded-full"
+											style={!hiddenVitalSources.includes(vs.source) ? `background:${vs.color};` : `border:1.5px solid ${vs.color};`}
+										></span>
+										<span>{vs.source}</span>
+									</button>
+								{/each}
+							</div>
+						</Card.Action>
+					{/if}
 				</Card.Header>
 				<Card.Content>
 					<LineChart
 						labels={dailyLabels}
-						series={[
-							{
-								key: 'hrv',
-								label: 'HRV',
-								color: 'var(--chart-2)',
-								values: dailyPts.map((p) => p.hrv_ms),
-								tickFormat: (v) => String(Math.round(v)),
-								format: (v) => `${v.toFixed(1)} ms`
-							}
-						]}
+						series={hrvOverlaySeries}
+						emptyText={vitalOverlaySources.length > 1 ? 'Select a source chip above to show this curve.' : 'No data in this range.'}
 					/>
 				</Card.Content>
 			</Card.Root>
@@ -751,21 +929,35 @@
 			<Card.Root>
 				<Card.Header>
 					<Card.Title>VO₂ Max</Card.Title>
-					<Card.Description>mL/kg/min estimate</Card.Description>
+					<Card.Description>
+						{vitalOverlaySources.length > 1 ? 'mL/kg/min estimate · click chips to toggle sensors' : 'mL/kg/min estimate'}
+					</Card.Description>
+					{#if vitalOverlaySources.length > 1}
+						<Card.Action class="no-print">
+							<div class="flex flex-wrap items-center gap-1.5" role="group" aria-label="Toggle VO2 max sources">
+								{#each vitalOverlaySources as vs}
+									<button
+										type="button"
+										aria-pressed={!hiddenVitalSources.includes(vs.source)}
+										onclick={() => toggleVitalSource(vs.source)}
+										class="inline-flex cursor-pointer items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-xs font-medium whitespace-nowrap transition-colors {!hiddenVitalSources.includes(vs.source) ? 'border-border bg-secondary text-secondary-foreground' : 'border-border/60 bg-transparent text-muted-foreground opacity-60 hover:opacity-90'}"
+									>
+										<span
+											class="inline-block size-2 rounded-full"
+											style={!hiddenVitalSources.includes(vs.source) ? `background:${vs.color};` : `border:1.5px solid ${vs.color};`}
+										></span>
+										<span>{vs.source}</span>
+									</button>
+								{/each}
+							</div>
+						</Card.Action>
+					{/if}
 				</Card.Header>
 				<Card.Content>
 					<LineChart
 						labels={dailyLabels}
-						series={[
-							{
-								key: 'vo2',
-								label: 'VO₂ max',
-								color: 'var(--chart-3)',
-								values: dailyPts.map((p) => p.vo2_max),
-								tickFormat: (v) => v.toFixed(1),
-								format: (v) => v.toFixed(1)
-							}
-						]}
+						series={vo2OverlaySeries}
+						emptyText={vitalOverlaySources.length > 1 ? 'Select a source chip above to show this curve.' : 'No data in this range.'}
 					/>
 				</Card.Content>
 			</Card.Root>

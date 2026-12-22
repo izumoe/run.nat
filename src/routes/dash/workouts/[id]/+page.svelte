@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { alignWorkoutTelemetry, sourceChartColor } from '#lib/components/dash/chart-utils';
 	import HrZonesBar from '#lib/components/dash/HrZonesBar.svelte';
 	import LineChart from '#lib/components/dash/LineChart.svelte';
 	import { Badge } from '#lib/components/ui/badge/index.js';
@@ -10,9 +11,87 @@
 
 	let { data }: PageProps = $props();
 
-	const sampleLabels = $derived(
-		data.authed ? data.details.samples.map((s) => fmtClock(s.t)) : []
+	let hiddenSources = $state<string[]>([]);
+	const workoutId = $derived(data.authed ? data.workout.id : '');
+	$effect(() => {
+		void workoutId;
+		hiddenSources = [];
+	});
+
+	function toggleSource(src: string) {
+		hiddenSources = hiddenSources.includes(src)
+			? hiddenSources.filter((s) => s !== src)
+			: [...hiddenSources, src];
+	}
+
+	const telemetryTracks = $derived.by(() => {
+		if (!data.authed) return [];
+		return [
+			{
+				source: data.workout.source,
+				startTime: data.workout.start_time,
+				durationSec: data.workout.duration_sec,
+				samples: data.details.samples
+			},
+			...data.siblings.map((sib) => ({
+				source: sib.source,
+				startTime: sib.start_time,
+				durationSec: sib.duration_sec,
+				samples: sib.samples
+			}))
+		];
+	});
+
+	const alignedTelemetry = $derived(alignWorkoutTelemetry(telemetryTracks));
+	const alignedLabels = $derived(alignedTelemetry.timesSec.map((t) => fmtClock(t)));
+	const activeUnit = $derived(data.authed ? data.unit : 'km');
+
+	const hrTracks = $derived(
+		alignedTelemetry.tracks
+			.map((tr, idx) => ({
+				source: tr.source,
+				color: alignedTelemetry.tracks.length > 1 ? sourceChartColor(tr.source, idx) : 'var(--chart-5)',
+				values: tr.hr
+			}))
+			.filter((tr) => tr.values.some((v) => typeof v === 'number' && Number.isFinite(v)))
 	);
+
+	const paceTracks = $derived(
+		alignedTelemetry.tracks
+			.map((tr, idx) => ({
+				source: tr.source,
+				color: alignedTelemetry.tracks.length > 1 ? sourceChartColor(tr.source, idx) : 'var(--chart-2)',
+				values: tr.pace_sec_per_km
+			}))
+			.filter((tr) => tr.values.some((v) => typeof v === 'number' && Number.isFinite(v)))
+	);
+
+	const hrSeries = $derived(
+		hrTracks
+			.filter((tr) => !hiddenSources.includes(tr.source))
+			.map((tr) => ({
+				key: `hr-${tr.source}`,
+				label: hrTracks.length > 1 ? tr.source : 'HR',
+				color: tr.color,
+				values: tr.values,
+				tickFormat: (v: number) => String(Math.round(v)),
+				format: (v: number) => `${Math.round(v)} bpm`
+			}))
+	);
+
+	const paceSeries = $derived(
+		paceTracks
+			.filter((tr) => !hiddenSources.includes(tr.source))
+			.map((tr) => ({
+				key: `pace-${tr.source}`,
+				label: paceTracks.length > 1 ? tr.source : 'Pace',
+				color: tr.color,
+				values: tr.values,
+				tickFormat: (v: number) => fmtPace(v, activeUnit),
+				format: (v: number) => `${fmtPace(v, activeUnit)}/${activeUnit}`
+			}))
+	);
+
 	const fastestPace = $derived.by(() => {
 		if (!data.authed) return 300;
 		const paces = data.details.splits.map((s) => s.avg_pace_sec_per_km).filter((p): p is number => typeof p === 'number' && p > 0);
@@ -111,52 +190,84 @@
 		</Card.Content>
 	</Card.Root>
 
-	{#if data.details.samples.length > 0}
+	{#if hrTracks.length > 0 || paceTracks.length > 0}
 		<section class="grid grid-cols-1 gap-4 lg:grid-cols-2">
-			<Card.Root>
-				<Card.Header>
-					<Card.Title>Heart Rate Curve</Card.Title>
-					<Card.Description>Sampled BPM across workout duration</Card.Description>
-				</Card.Header>
-				<Card.Content>
-					<LineChart
-						labels={sampleLabels}
-						series={[
-							{
-								key: 'hr',
-								label: 'HR',
-								color: 'var(--chart-5)',
-								values: data.details.samples.map((s) => s.hr),
-								tickFormat: (v) => String(Math.round(v)),
-								format: (v) => `${Math.round(v)} bpm`
-							}
-						]}
-					/>
-				</Card.Content>
-			</Card.Root>
+			{#if hrTracks.length > 0}
+				<Card.Root>
+					<Card.Header>
+						<Card.Title>Heart Rate Curve</Card.Title>
+						<Card.Description>
+							{hrTracks.length > 1 ? 'Sampled BPM · click chips to toggle sensors' : 'Sampled BPM across workout duration'}
+						</Card.Description>
+						{#if hrTracks.length > 1}
+							<Card.Action class="no-print">
+								<div class="flex flex-wrap items-center gap-1.5" role="group" aria-label="Toggle HR sources">
+									{#each hrTracks as tr}
+										<button
+											type="button"
+											aria-pressed={!hiddenSources.includes(tr.source)}
+											onclick={() => toggleSource(tr.source)}
+											class="inline-flex cursor-pointer items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-xs font-medium whitespace-nowrap transition-colors {!hiddenSources.includes(tr.source) ? 'border-border bg-secondary text-secondary-foreground' : 'border-border/60 bg-transparent text-muted-foreground opacity-60 hover:opacity-90'}"
+										>
+											<span
+												class="inline-block size-2 rounded-full"
+												style={!hiddenSources.includes(tr.source) ? `background:${tr.color};` : `border:1.5px solid ${tr.color};`}
+											></span>
+											<span>{tr.source}</span>
+										</button>
+									{/each}
+								</div>
+							</Card.Action>
+						{/if}
+					</Card.Header>
+					<Card.Content>
+						<LineChart
+							labels={alignedLabels}
+							series={hrSeries}
+							emptyText={hrTracks.length > 1 ? 'Select a source chip above to show this curve.' : 'No data in this range.'}
+						/>
+					</Card.Content>
+				</Card.Root>
+			{/if}
 
-			<Card.Root>
-				<Card.Header>
-					<Card.Title>Pace Curve</Card.Title>
-					<Card.Description>Faster upward (min/{data.unit})</Card.Description>
-				</Card.Header>
-				<Card.Content>
-					<LineChart
-						labels={sampleLabels}
-						invertLeft={true}
-						series={[
-							{
-								key: 'pace',
-								label: 'Pace',
-								color: 'var(--chart-2)',
-								values: data.details.samples.map((s) => s.pace_sec_per_km),
-								tickFormat: (v) => fmtPace(v, data.unit),
-								format: (v) => `${fmtPace(v, data.unit)}/${data.unit}`
-							}
-						]}
-					/>
-				</Card.Content>
-			</Card.Root>
+			{#if paceTracks.length > 0}
+				<Card.Root>
+					<Card.Header>
+						<Card.Title>Pace Curve</Card.Title>
+						<Card.Description>
+							{paceTracks.length > 1 ? `Faster upward (min/${data.unit}) · click chips to toggle sensors` : `Faster upward (min/${data.unit})`}
+						</Card.Description>
+						{#if paceTracks.length > 1}
+							<Card.Action class="no-print">
+								<div class="flex flex-wrap items-center gap-1.5" role="group" aria-label="Toggle pace sources">
+									{#each paceTracks as tr}
+										<button
+											type="button"
+											aria-pressed={!hiddenSources.includes(tr.source)}
+											onclick={() => toggleSource(tr.source)}
+											class="inline-flex cursor-pointer items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-xs font-medium whitespace-nowrap transition-colors {!hiddenSources.includes(tr.source) ? 'border-border bg-secondary text-secondary-foreground' : 'border-border/60 bg-transparent text-muted-foreground opacity-60 hover:opacity-90'}"
+										>
+											<span
+												class="inline-block size-2 rounded-full"
+												style={!hiddenSources.includes(tr.source) ? `background:${tr.color};` : `border:1.5px solid ${tr.color};`}
+											></span>
+											<span>{tr.source}</span>
+										</button>
+									{/each}
+								</div>
+							</Card.Action>
+						{/if}
+					</Card.Header>
+					<Card.Content>
+						<LineChart
+							labels={alignedLabels}
+							invertLeft={true}
+							series={paceSeries}
+							emptyText={paceTracks.length > 1 ? 'Select a source chip above to show this curve.' : 'No data in this range.'}
+						/>
+					</Card.Content>
+				</Card.Root>
+			{/if}
 		</section>
 	{/if}
 
@@ -170,29 +281,29 @@
 				<Table.Root class="tabular-nums">
 					<Table.Header>
 						<Table.Row>
-							<Table.Head>Split</Table.Head>
-							<Table.Head class="text-right">Distance</Table.Head>
-							<Table.Head class="text-right">Time</Table.Head>
-							<Table.Head class="text-right">Pace</Table.Head>
-							<Table.Head>Rel</Table.Head>
-							<Table.Head class="text-right">Avg HR</Table.Head>
-							<Table.Head class="text-right">Elev</Table.Head>
+							<Table.Head class="whitespace-nowrap">Split</Table.Head>
+							<Table.Head class="text-right whitespace-nowrap">Distance</Table.Head>
+							<Table.Head class="text-right whitespace-nowrap">Time</Table.Head>
+							<Table.Head class="text-right whitespace-nowrap">Pace</Table.Head>
+							<Table.Head class="whitespace-nowrap">Rel</Table.Head>
+							<Table.Head class="text-right whitespace-nowrap">Avg HR</Table.Head>
+							<Table.Head class="text-right whitespace-nowrap">Elev</Table.Head>
 						</Table.Row>
 					</Table.Header>
 					<Table.Body>
 						{#each splitRows as sp}
 							<Table.Row>
-								<Table.Cell class="font-semibold">#{sp.index}</Table.Cell>
-								<Table.Cell class="text-right">{fmtDist(sp.distance_m, data.unit, 2)} {data.unit}</Table.Cell>
-								<Table.Cell class="text-right">{fmtClock(sp.duration_sec)}</Table.Cell>
-								<Table.Cell class="text-right {sp.isFastest ? 'font-medium text-emerald-600 dark:text-emerald-400' : ''}">{fmtPace(sp.avg_pace_sec_per_km, data.unit)}</Table.Cell>
-								<Table.Cell>
+								<Table.Cell class="font-semibold whitespace-nowrap">#{sp.index}</Table.Cell>
+								<Table.Cell class="text-right whitespace-nowrap">{fmtDist(sp.distance_m, data.unit, 2)} {data.unit}</Table.Cell>
+								<Table.Cell class="text-right whitespace-nowrap">{fmtClock(sp.duration_sec)}</Table.Cell>
+								<Table.Cell class="text-right whitespace-nowrap {sp.isFastest ? 'font-medium text-emerald-600 dark:text-emerald-400' : ''}">{fmtPace(sp.avg_pace_sec_per_km, data.unit)}</Table.Cell>
+								<Table.Cell class="whitespace-nowrap">
 									<span class="inline-block h-2 w-28 overflow-hidden rounded-full bg-muted align-middle">
 										<span class="block h-full rounded-full" style="width:{sp.relPct}%;background:var(--chart-2);"></span>
 									</span>
 								</Table.Cell>
-								<Table.Cell class="text-right">{sp.avg_hr ? `${sp.avg_hr} bpm` : '—'}</Table.Cell>
-								<Table.Cell class="text-right">{sp.elevation_m !== null ? `${Math.round(sp.elevation_m)} m` : '—'}</Table.Cell>
+								<Table.Cell class="text-right whitespace-nowrap">{sp.avg_hr ? `${sp.avg_hr} bpm` : '—'}</Table.Cell>
+								<Table.Cell class="text-right whitespace-nowrap">{sp.elevation_m !== null ? `${Math.round(sp.elevation_m)} m` : '—'}</Table.Cell>
 							</Table.Row>
 						{/each}
 					</Table.Body>
@@ -205,7 +316,7 @@
 		<Card.Root>
 			<Card.Header>
 				<Card.Title>Multi-Source Sensor Comparison</Card.Title>
-				<Card.Description>Overlapping raw recordings kept side-by-side</Card.Description>
+				<Card.Description>Overlapping raw recordings kept side-by-side; click a row to switch KPIs, HR zones &amp; splits (curves above overlay all sensors)</Card.Description>
 			</Card.Header>
 			<Card.Content>
 				<Table.Root class="tabular-nums">
@@ -254,3 +365,4 @@
 		</Card.Root>
 	{/if}
 {/if}
+

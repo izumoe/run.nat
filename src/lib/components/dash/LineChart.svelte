@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { monotoneAreaPath, monotonePath, niceScale } from './chart-utils';
+	import { evenTickIndices, monotoneAreaPath, monotonePath, niceScale } from './chart-utils';
 
 	interface SeriesDef {
 		key: string;
@@ -7,6 +7,7 @@
 		color: string;
 		values: Array<number | null>;
 		axis?: 'left' | 'right';
+		maxGap?: number;
 		format?: (v: number) => string;
 		tickFormat?: (v: number) => string;
 	}
@@ -16,13 +17,15 @@
 		series = [],
 		height = 220,
 		invertLeft = false,
-		showArea = true
+		showArea = true,
+		emptyText = 'No data in this range.'
 	}: {
 		labels: string[];
 		series: SeriesDef[];
 		height?: number;
 		invertLeft?: boolean;
 		showArea?: boolean;
+		emptyText?: string;
 	} = $props();
 
 	const uid = $props.id();
@@ -63,7 +66,7 @@
 
 	const leftScale = $derived(calcScale('left'));
 	const rightScale = $derived(calcScale('right'));
-	const labelEvery = $derived(Math.max(1, Math.ceil(sampled.labels.length / 7)));
+	const tickIndices = $derived(evenTickIndices(sampled.labels.length, 6));
 
 	function xAt(i: number): number {
 		if (sampled.labels.length <= 1) return padL + plotW / 2;
@@ -80,25 +83,28 @@
 
 	function contiguousSegments(s: SeriesDef): Array<Array<[number, number]>> {
 		const axis = s.axis ?? 'left';
+		const maxGap = Math.max(0, Math.floor(s.maxGap ?? 0));
 		const runs: Array<Array<[number, number]>> = [];
 		let current: Array<[number, number]> = [];
+		let nullCount = 0;
 		for (let i = 0; i < s.values.length; i++) {
 			const v = s.values[i];
 			if (typeof v !== 'number' || !Number.isFinite(v)) {
 				if (current.length > 0) {
-					runs.push(current);
-					current = [];
+					nullCount++;
+					if (nullCount > maxGap) {
+						runs.push(current);
+						current = [];
+						nullCount = 0;
+					}
 				}
 				continue;
 			}
+			nullCount = 0;
 			current.push([xAt(i), yAt(v, axis)]);
 		}
 		if (current.length > 0) runs.push(current);
 		return runs;
-	}
-
-	function seriesPaths(s: SeriesDef): string[] {
-		return contiguousSegments(s).map((run) => monotonePath(run)).filter(Boolean);
 	}
 
 	function defaultTickFormat(v: number, step: number): string {
@@ -125,10 +131,14 @@
 	);
 
 	const renderedSeries = $derived(
-		sampled.series.map((s) => ({
-			...s,
-			paths: seriesPaths(s)
-		}))
+		sampled.series.map((s) => {
+			const runs = contiguousSegments(s);
+			return {
+				...s,
+				paths: runs.filter((run) => run.length >= 2).map((run) => monotonePath(run)).filter(Boolean),
+				singletons: runs.filter((run) => run.length === 1).map((run) => run[0])
+			};
+		})
 	);
 
 	const firstAreaPaths = $derived.by(() => {
@@ -160,23 +170,36 @@
 					.filter((d): d is NonNullable<typeof d> => d !== null)
 	);
 
-	function onPointerMove(e: MouseEvent) {
+	function updateHoverFromClientX(el: SVGSVGElement, clientX: number) {
 		if (sampled.labels.length === 0) return;
-		const rect = (e.currentTarget as SVGSVGElement).getBoundingClientRect();
-		const relX = ((e.clientX - rect.left) / rect.width) * W;
+		const rect = el.getBoundingClientRect();
+		if (rect.width <= 0) return;
+		const relX = ((clientX - rect.left) / rect.width) * W;
 		const ratio = Math.max(0, Math.min(1, (relX - padL) / plotW));
 		hoverIdx = Math.round(ratio * Math.max(0, sampled.labels.length - 1));
+	}
+
+	function onPointerMove(e: MouseEvent) {
+		updateHoverFromClientX(e.currentTarget as SVGSVGElement, e.clientX);
+	}
+
+	function onTouchScrub(e: TouchEvent) {
+		const touch = e.touches[0];
+		if (touch) updateHoverFromClientX(e.currentTarget as SVGSVGElement, touch.clientX);
 	}
 </script>
 
 {#if sampled.labels.length === 0 || sampled.series.every((s) => s.values.every((v) => v === null))}
-	<div class="py-8 text-center text-sm text-muted-foreground">No data in this range.</div>
+	<div class="py-8 text-center text-sm text-muted-foreground">{emptyText}</div>
 {:else}
 	<div class="relative w-full min-w-0" onmouseleave={() => (hoverIdx = null)} role="group" aria-label="Line chart">
 		<svg
 			viewBox="0 0 {W} {height}"
 			class="block h-auto w-full overflow-visible"
 			onmousemove={onPointerMove}
+			ontouchstart={onTouchScrub}
+			ontouchmove={onTouchScrub}
+			ontouchend={() => (hoverIdx = null)}
 			role="img"
 			aria-label="Trend line chart"
 		>
@@ -212,14 +235,21 @@
 				{#each s.paths as d}
 					<path {d} fill="none" stroke={s.color} stroke-width="2" stroke-linejoin="round" stroke-linecap="round" />
 				{/each}
+				{#each s.singletons as pt}
+					<circle cx={pt[0]} cy={pt[1]} r="2.75" fill={s.color} />
+				{/each}
 			{/each}
 
-			{#each sampled.labels as lbl, i}
-				{#if i % labelEvery === 0 || i === sampled.labels.length - 1}
-					<text x={xAt(i)} y={height - 8} text-anchor="middle" font-size="11" fill="var(--muted-foreground)">
-						{lbl}
-					</text>
-				{/if}
+			{#each tickIndices as i}
+				<text
+					x={xAt(i)}
+					y={height - 8}
+					text-anchor={i === 0 ? 'start' : !hasRight && i === sampled.labels.length - 1 ? 'end' : 'middle'}
+					font-size="11"
+					fill="var(--muted-foreground)"
+				>
+					{sampled.labels[i]}
+				</text>
 			{/each}
 
 			{#if hoverIdx !== null}
@@ -247,3 +277,4 @@
 		{/if}
 	</div>
 {/if}
+

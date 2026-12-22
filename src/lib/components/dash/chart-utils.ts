@@ -153,3 +153,165 @@ export function topRoundedBarPath(x: number, y: number, w: number, h: number, ra
 	const ty = (y + r).toFixed(1);
 	return `M${x1},${yBot} L${x1},${ty} Q${x1},${yTop} ${lx},${yTop} L${rx},${yTop} Q${x2},${yTop} ${x2},${ty} L${x2},${yBot} Z`;
 }
+
+const FALLBACK_SOURCE_COLORS = [
+	'var(--chart-3)',
+	'var(--chart-4)',
+	'var(--chart-1)',
+	'var(--chart-5)',
+	'var(--chart-2)'
+];
+
+export function sourceChartColor(source: string, fallbackIndex = 0): string {
+	const key = source.trim().toLowerCase();
+	if (key === 'apple') return 'var(--chart-5)';
+	if (key === 'fitbit') return 'var(--chart-2)';
+	const idx = ((Math.floor(fallbackIndex) % FALLBACK_SOURCE_COLORS.length) + FALLBACK_SOURCE_COLORS.length) % FALLBACK_SOURCE_COLORS.length;
+	return FALLBACK_SOURCE_COLORS[idx];
+}
+
+export function evenTickIndices(length: number, maxTicks = 6): number[] {
+	if (length <= 0) return [];
+	const limit = Math.max(2, Math.floor(maxTicks));
+	if (length <= limit) {
+		return Array.from({ length }, (_, i) => i);
+	}
+	const indices = new Set<number>();
+	for (let k = 0; k < limit; k++) {
+		indices.add(Math.round((k * (length - 1)) / (limit - 1)));
+	}
+	return [...indices].sort((a, b) => a - b);
+}
+
+export interface TelemetrySampleInput {
+	t: number;
+	hr: number | null;
+	pace_sec_per_km: number | null;
+}
+
+export interface TelemetryTrackInput {
+	source: string;
+	startTime: string;
+	durationSec: number;
+	samples: TelemetrySampleInput[];
+}
+
+export interface AlignedWorkoutTelemetry {
+	timesSec: number[];
+	tracks: Array<{
+		source: string;
+		hr: Array<number | null>;
+		pace_sec_per_km: Array<number | null>;
+	}>;
+}
+
+function interpolateSampleSeries(
+	pts: Array<{ t: number; v: number }>,
+	targetT: number,
+	edgeSnapSec: number,
+	maxGapSec: number
+): number | null {
+	if (pts.length === 0) return null;
+	const first = pts[0];
+	if (targetT < first.t) {
+		return first.t - targetT <= edgeSnapSec ? first.v : null;
+	}
+	const last = pts[pts.length - 1];
+	if (targetT > last.t) {
+		return targetT - last.t <= edgeSnapSec ? last.v : null;
+	}
+	for (let i = 0; i < pts.length; i++) {
+		const p0 = pts[i];
+		if (targetT === p0.t) return p0.v;
+		const p1 = pts[i + 1];
+		if (!p1) break;
+		if (targetT === p1.t) return p1.v;
+		if (targetT > p0.t && targetT < p1.t) {
+			const span = p1.t - p0.t;
+			if (span > maxGapSec) return null;
+			return Math.round((p0.v + ((targetT - p0.t) / span) * (p1.v - p0.v)) * 10) / 10;
+		}
+	}
+	return null;
+}
+
+export function alignWorkoutTelemetry(
+	tracks: TelemetryTrackInput[],
+	maxPoints = 60
+): AlignedWorkoutTelemetry {
+	const active = tracks
+		.filter((tr) => tr.samples.length > 0)
+		.sort((a, b) => a.source.localeCompare(b.source));
+
+	if (active.length === 0) {
+		return { timesSec: [], tracks: [] };
+	}
+
+	if (active.length === 1) {
+		const only = active[0];
+		return {
+			timesSec: only.samples.map((s) => s.t),
+			tracks: [
+				{
+					source: only.source,
+					hr: only.samples.map((s) => s.hr),
+					pace_sec_per_km: only.samples.map((s) => s.pace_sec_per_km)
+				}
+			]
+		};
+	}
+
+	const startTimes = active.map((tr) => Date.parse(tr.startTime));
+	const finiteStarts = startTimes.filter((ms) => Number.isFinite(ms));
+	const minStartMs = finiteStarts.length > 0 ? Math.min(...finiteStarts) : 0;
+
+	const shifted = active.map((tr, idx) => {
+		const startMs = startTimes[idx];
+		const offsetSec = Number.isFinite(startMs) && finiteStarts.length > 0
+			? Math.max(0, Math.round((startMs - minStartMs) / 1000))
+			: 0;
+		const sorted = [...tr.samples]
+			.map((s) => ({
+				t: s.t + offsetSec,
+				hr: s.hr,
+				pace_sec_per_km: s.pace_sec_per_km
+			}))
+			.sort((a, b) => a.t - b.t);
+		return { source: tr.source, samples: sorted };
+	});
+
+	const maxT = Math.max(
+		0,
+		...shifted.flatMap((tr) => tr.samples.map((s) => s.t))
+	);
+	const maxSampleCount = Math.max(...shifted.map((tr) => tr.samples.length));
+	const gridCount = Math.max(2, Math.min(maxPoints, Math.max(24, maxSampleCount)));
+	const gridStep = maxT > 0 ? maxT / (gridCount - 1) : 0;
+	const edgeSnapSec = gridStep * 0.4;
+	const maxGapSec = Math.max(300, maxT * 0.3);
+	const timesSec = Array.from({ length: gridCount }, (_, i) =>
+		maxT > 0 ? Math.round((i * maxT) / (gridCount - 1)) : 0
+	);
+
+	return {
+		timesSec,
+		tracks: shifted.map((tr) => {
+			const hrPts = tr.samples
+				.filter((s): s is { t: number; hr: number; pace_sec_per_km: number | null } =>
+					typeof s.hr === 'number' && Number.isFinite(s.hr)
+				)
+				.map((s) => ({ t: s.t, v: s.hr }));
+			const pacePts = tr.samples
+				.filter((s): s is { t: number; hr: number | null; pace_sec_per_km: number } =>
+					typeof s.pace_sec_per_km === 'number' && Number.isFinite(s.pace_sec_per_km)
+				)
+				.map((s) => ({ t: s.t, v: s.pace_sec_per_km }));
+			return {
+				source: tr.source,
+				hr: timesSec.map((t) => interpolateSampleSeries(hrPts, t, edgeSnapSec, maxGapSec)),
+				pace_sec_per_km: timesSec.map((t) => interpolateSampleSeries(pacePts, t, edgeSnapSec, maxGapSec))
+			};
+		})
+	};
+}
+

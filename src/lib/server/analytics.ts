@@ -345,7 +345,8 @@ export async function getDailyAnalyticsSeries(db: DbClient, opts: AnalyticsQuery
 	for (const v of mergedVitals) if (v.date >= from && v.date <= to) dateSet.add(v.date);
 	for (const s of primarySleep) if (s.date >= from && s.date <= to) dateSet.add(s.date);
 
-	const points: DailyAnalyticsPoint[] = [...dateSet].sort().map((date) => {
+	const dates = [...dateSet].sort();
+	const points: DailyAnalyticsPoint[] = dates.map((date) => {
 		const d = dMap.get(date);
 		const v = vMap.get(date);
 		const s = sMap.get(date);
@@ -374,7 +375,33 @@ export async function getDailyAnalyticsSeries(db: DbClient, opts: AnalyticsQuery
 		};
 	});
 
-	return { from, to, source: opts.source, availableSources, points };
+	const rawVitalsBySource = new Map<string, Map<string, DailyVitalsRow>>();
+	const sourceVitals = opts.source === 'all' ? vitals : vitals.filter((v) => v.source === opts.source);
+	for (const v of sourceVitals) {
+		if (v.date < from || v.date > to) continue;
+		if (v.resting_hr === null && v.hrv_ms === null && v.vo2_max === null) continue;
+		let byDate = rawVitalsBySource.get(v.source);
+		if (!byDate) {
+			byDate = new Map();
+			rawVitalsBySource.set(v.source, byDate);
+		}
+		byDate.set(v.date, v);
+	}
+
+	const vitalsBySource: Record<
+		string,
+		{ resting_hr: Array<number | null>; hrv_ms: Array<number | null>; vo2_max: Array<number | null> }
+	> = {};
+	for (const src of [...rawVitalsBySource.keys()].sort()) {
+		const byDate = rawVitalsBySource.get(src)!;
+		vitalsBySource[src] = {
+			resting_hr: dates.map((date) => byDate.get(date)?.resting_hr ?? null),
+			hrv_ms: dates.map((date) => byDate.get(date)?.hrv_ms ?? null),
+			vo2_max: dates.map((date) => byDate.get(date)?.vo2_max ?? null)
+		};
+	}
+
+	return { from, to, source: opts.source, availableSources, points, vitalsBySource };
 }
 
 export async function getSleepAnalytics(db: DbClient, opts: AnalyticsQueryOpts) {
@@ -519,6 +546,7 @@ export interface WorkoutDetailResponse {
 		elevation_m: number | null;
 		avg_cadence: number | null;
 		max_hr: number | null;
+		samples: WorkoutSample[];
 	}>;
 }
 
@@ -591,7 +619,8 @@ export async function getWorkoutByIdAnalytics(db: DbClient, id: string): Promise
 				calories_kcal: sd?.calories_kcal ?? null,
 				elevation_m: sd?.elevation_m ?? null,
 				avg_cadence: sd?.avg_cadence ?? null,
-				max_hr: sd?.max_hr ?? null
+				max_hr: sd?.max_hr ?? null,
+				samples: safeJsonParse<WorkoutSample[]>(sd?.samples_json) ?? []
 			};
 		})
 	};

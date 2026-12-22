@@ -4,11 +4,15 @@
 	let {
 		stages = [],
 		startTime,
-		endTime
+		endTime,
+		windowStartMs,
+		windowEndMs
 	}: {
 		stages: SleepStageInterval[];
 		startTime: string;
 		endTime: string;
+		windowStartMs?: number;
+		windowEndMs?: number;
 	} = $props();
 
 	let hoverIdx = $state<number | null>(null);
@@ -29,8 +33,8 @@
 	];
 	const laneMap = new Map(lanes.map((l) => [l.type, l]));
 
-	const t0 = $derived(Date.parse(startTime));
-	const t1 = $derived(Date.parse(endTime));
+	const t0 = $derived(typeof windowStartMs === 'number' && Number.isFinite(windowStartMs) ? windowStartMs : Date.parse(startTime));
+	const t1 = $derived(typeof windowEndMs === 'number' && Number.isFinite(windowEndMs) ? windowEndMs : Date.parse(endTime));
 	const span = $derived(Math.max(1, t1 - t0));
 	const fmtClockUtc = (isoOrMs: string | number) => {
 		const d = new Date(typeof isoOrMs === 'number' ? isoOrMs : Date.parse(isoOrMs));

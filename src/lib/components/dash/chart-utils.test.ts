@@ -1,5 +1,13 @@
 import { describe, expect, it } from 'vitest';
-import { monotoneAreaPath, monotonePath, niceScale, topRoundedBarPath } from './chart-utils';
+import {
+	alignWorkoutTelemetry,
+	evenTickIndices,
+	monotoneAreaPath,
+	monotonePath,
+	niceScale,
+	sourceChartColor,
+	topRoundedBarPath
+} from './chart-utils';
 
 describe('niceScale', () => {
 	it('anchors bar ranges at zero with clean rounded steps', () => {
@@ -72,3 +80,110 @@ describe('topRoundedBarPath', () => {
 		expect(topRoundedBarPath(10, 60, 12, 0, 3)).toBe('');
 	});
 });
+
+describe('sourceChartColor', () => {
+	it('maps known sources to consistent theme tokens and cycles fallbacks', () => {
+		expect(sourceChartColor('apple')).toBe('var(--chart-5)');
+		expect(sourceChartColor('fitbit')).toBe('var(--chart-2)');
+		expect(sourceChartColor('garmin', 0)).toBe('var(--chart-3)');
+		expect(sourceChartColor('strava', 1)).toBe('var(--chart-4)');
+		expect(sourceChartColor('coros', 5)).toBe('var(--chart-3)');
+	});
+});
+
+describe('evenTickIndices', () => {
+	it('handles empty, short, and long label lengths without crowding ends', () => {
+		expect(evenTickIndices(0, 6)).toEqual([]);
+		expect(evenTickIndices(4, 6)).toEqual([0, 1, 2, 3]);
+		expect(evenTickIndices(36, 6)).toEqual([0, 7, 14, 21, 28, 35]);
+	});
+});
+
+describe('alignWorkoutTelemetry', () => {
+	it('passes through a single track unchanged', () => {
+		const res = alignWorkoutTelemetry([
+			{
+				source: 'apple',
+				startTime: '2026-12-22T12:00:00Z',
+				durationSec: 600,
+				samples: [
+					{ t: 0, hr: 120, pace_sec_per_km: 340 },
+					{ t: 300, hr: 145, pace_sec_per_km: 310 }
+				]
+			}
+		]);
+		expect(res.timesSec).toEqual([0, 300]);
+		expect(res.tracks).toEqual([{ source: 'apple', hr: [120, 145], pace_sec_per_km: [340, 310] }]);
+	});
+
+	it('aligns offset tracks onto a shared grid, snaps small offsets, and leaves large starts/gaps null', () => {
+		const res = alignWorkoutTelemetry([
+			{
+				source: 'fitbit',
+				startTime: '2026-12-22T12:00:00Z',
+				durationSec: 1200,
+				samples: [
+					{ t: 0, hr: 100, pace_sec_per_km: 600 },
+					{ t: 100, hr: 120, pace_sec_per_km: 580 },
+					// Large 900s gap (> 30% of 1200s = 360s)
+					{ t: 1000, hr: 150, pace_sec_per_km: 540 },
+					{ t: 1200, hr: 160, pace_sec_per_km: 520 }
+				]
+			},
+			{
+				source: 'apple',
+				startTime: '2026-12-22T12:00:12Z', // 12s offset (< 0.4 * ~52s gridStep -> snaps to 0)
+				durationSec: 1188,
+				samples: [
+					{ t: 0, hr: 105, pace_sec_per_km: 590 },
+					{ t: 200, hr: 118, pace_sec_per_km: 575 },
+					{ t: 400, hr: 130, pace_sec_per_km: 560 },
+					{ t: 600, hr: 140, pace_sec_per_km: 550 },
+					{ t: 900, hr: 148, pace_sec_per_km: 538 },
+					{ t: 1188, hr: 155, pace_sec_per_km: 525 }
+				]
+			}
+		]);
+
+		expect(res.timesSec[0]).toBe(0);
+		expect(res.timesSec.at(-1)).toBe(1200);
+		expect(res.tracks.map((t) => t.source)).toEqual(['apple', 'fitbit']);
+
+		const apple = res.tracks[0];
+		const fitbit = res.tracks[1];
+		expect(apple.hr[0]).toBe(105);
+		expect(fitbit.hr[0]).toBe(100);
+		// Midpoint around 500-600s should be null in fitbit (gap 100..1000) and interpolated in apple
+		const midIdx = res.timesSec.findIndex((t) => t >= 500 && t <= 600);
+		expect(midIdx).toBeGreaterThan(0);
+		expect(fitbit.hr[midIdx]).toBeNull();
+		expect(apple.hr[midIdx]).not.toBeNull();
+	});
+
+	it('leaves a large late start as null at 0:00', () => {
+		const res = alignWorkoutTelemetry([
+			{
+				source: 'fitbit',
+				startTime: '2026-12-22T12:00:00Z',
+				durationSec: 1000,
+				samples: [
+					{ t: 0, hr: 110, pace_sec_per_km: 400 },
+					{ t: 1000, hr: 150, pace_sec_per_km: 380 }
+				]
+			},
+			{
+				source: 'apple',
+				startTime: '2026-12-22T12:05:00Z', // 300s late start
+				durationSec: 700,
+				samples: [
+					{ t: 0, hr: 120, pace_sec_per_km: 390 },
+					{ t: 700, hr: 152, pace_sec_per_km: 375 }
+				]
+			}
+		]);
+		const apple = res.tracks.find((t) => t.source === 'apple')!;
+		expect(apple.hr[0]).toBeNull();
+		expect(apple.hr.at(-1)).toBe(152);
+	});
+});
+

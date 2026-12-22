@@ -201,7 +201,8 @@ describe('granular health sync, ingest, analytics & private auth', () => {
 					duration_sec: 1810,
 					distance_m: 5980,
 					avg_hr: 155,
-					active_zone_minutes: 31
+					active_zone_minutes: 31,
+					samples: [{ t: 0, hr: 130, pace_sec_per_km: 318, elev_m: 22, cadence: 169 }]
 				}
 			})
 		);
@@ -241,12 +242,20 @@ describe('granular health sync, ingest, analytics & private auth', () => {
 		expect(summary.sleep.nights).toBe(2);
 
 		const daily = await getDailyAnalyticsSeries(db, opts);
-		expect(daily.points.find((p) => p.date === '2026-12-21')).toMatchObject({
+		const idx21 = daily.points.findIndex((p) => p.date === '2026-12-21');
+		expect(daily.points[idx21]).toMatchObject({
 			steps: 10500,
 			resting_hr: 54,
 			hrv_ms: 68.5,
 			sleep_efficiency_pct: 94
 		});
+		expect(Object.keys(daily.vitalsBySource)).toEqual(['apple', 'fitbit']);
+		expect(daily.vitalsBySource.apple.resting_hr).toHaveLength(daily.points.length);
+		expect(daily.vitalsBySource.fitbit.resting_hr).toHaveLength(daily.points.length);
+		expect(daily.vitalsBySource.apple.resting_hr[idx21]).toBe(55);
+		expect(daily.vitalsBySource.fitbit.resting_hr[idx21]).toBe(53);
+		expect(daily.vitalsBySource.apple.hrv_ms[idx21]).toBe(68.5);
+		expect(daily.vitalsBySource.fitbit.hrv_ms[idx21]).toBeNull();
 
 		const sleep = await getSleepAnalytics(db, opts);
 		expect(sleep.sessions[0].date).toBe('2026-12-21');
@@ -260,6 +269,7 @@ describe('granular health sync, ingest, analytics & private auth', () => {
 		expect(detail?.details.splits).toHaveLength(1);
 		expect(detail?.siblings).toHaveLength(1);
 		expect(detail?.siblings[0].source).toBe('fitbit');
+		expect(detail?.siblings[0].samples).toEqual([{ t: 0, hr: 130, pace_sec_per_km: 318, elev_m: 22, cadence: 169 }]);
 	});
 
 	it('keeps primary HRV scale unblended and returns multi-source sleep siblings', async () => {
