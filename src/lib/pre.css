@@ -1,0 +1,165 @@
+:root {
+	color-scheme: light dark;
+	--bg: #fafaf8;
+	--fg: #1b1b18;
+	--muted: #6e6d66;
+	--border: #dfded8;
+	--accent: #c2410c;
+}
+
+@media (prefers-color-scheme: dark) {
+	:root {
+		--bg: #111110;
+		--fg: #e2e0d8;
+		--muted: #8a887e;
+		--border: #2a2a26;
+		--accent: #fb923c;
+	}
+}
+
+*,
+*::before,
+*::after {
+	box-sizing: border-box;
+}
+
+html,
+body {
+	margin: 0;
+	padding: 0;
+	background: var(--bg);
+	color: var(--fg);
+	font-family: ui-monospace, 'SFMono-Regular', Menlo, Monaco, Consolas, 'Liberation Mono', monospace;
+	font-size: 13px;
+	line-height: 1.5;
+	-webkit-font-smoothing: antialiased;
+}
+
+.wrap {
+	max-width: 72ch;
+	margin: 0 auto;
+	padding: clamp(24px, 5vw, 56px) 18px 64px;
+}
+
+pre.stats {
+	margin: 0;
+	font: inherit;
+	line-height: 1.48;
+	white-space: pre;
+	overflow-x: auto;
+	font-variant-numeric: tabular-nums;
+}
+
+nav.bar {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 8px 18px;
+	margin-top: 28px;
+	padding-top: 14px;
+	border-top: 1px solid var(--border);
+	font-size: 12px;
+	color: var(--muted);
+}
+
+.grp {
+	display: inline-flex;
+	gap: 10px;
+}
+
+.grp:not(:last-child)::after {
+	content: '·';
+	color: var(--border);
+	margin-left: 8px;
+}
+
+a {
+	color: var(--muted);
+	text-decoration: none;
+}
+
+a:hover,
+a:focus-visible {
+	color: var(--accent);
+	text-decoration: underline;
+}
+
+a.active {
+	color: var(--fg);
+	font-weight: 600;
+}
+
+/* Barebones /sync controls */
+.sync-h {
+	margin: 0 0 16px;
+	font-size: 13px;
+	font-weight: 600;
+}
+
+.sync-msg {
+	margin: 0 0 16px;
+	padding: 8px 12px;
+	border: 1px solid var(--border);
+	border-left: 3px solid var(--fg);
+	font-size: 12px;
+}
+
+.sync-msg.err {
+	border-left-color: #b91c1c;
+}
+
+.sync-row {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 8px;
+	margin: 16px 0;
+}
+
+.sync-input {
+	padding: 6px 10px;
+	font: inherit;
+	background: var(--bg);
+	color: var(--fg);
+	border: 1px solid var(--border);
+}
+
+.sync-btn {
+	display: inline-block;
+	padding: 6px 12px;
+	font: inherit;
+	font-size: 12px;
+	background: transparent;
+	color: var(--fg);
+	border: 1px solid var(--border);
+	cursor: pointer;
+	text-decoration: none;
+}
+
+.sync-btn:hover {
+	border-color: var(--fg);
+	color: var(--accent);
+}
+
+.sync-btn.primary {
+	background: var(--fg);
+	color: var(--bg);
+	border-color: var(--fg);
+}
+
+.sync-btn.primary:hover {
+	opacity: 0.86;
+	color: var(--bg);
+}
+
+.sync-note {
+	margin: 18px 0 0;
+	font-size: 12px;
+	color: var(--muted);
+}
+
+.sr-only {
+	position: absolute;
+	width: 1px;
+	height: 1px;
+	overflow: hidden;
+	clip-path: inset(50%);
+}

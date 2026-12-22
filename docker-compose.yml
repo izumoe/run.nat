@@ -1,0 +1,15 @@
+services:
+  run-nat:
+    build: .
+    container_name: run-nat
+    restart: unless-stopped
+    ports:
+      - "${PORT:-3000}:3000"
+    env_file:
+      - .env
+    environment:
+      - PORT=3000
+      - DATABASE_URL=${DATABASE_URL:-file:/data/health.db}
+      - ENABLE_INTERNAL_POLL=${ENABLE_INTERNAL_POLL:-true}
+    volumes:
+      - ./data:/data

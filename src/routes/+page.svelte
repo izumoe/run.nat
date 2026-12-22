@@ -1,0 +1,47 @@
+<script lang="ts">
+	import '#lib/pre.css';
+	import { queryHref } from '#lib/stats';
+	import type { PageProps } from './$types';
+
+	let { data }: PageProps = $props();
+
+	const href = (overrides: Partial<{ range: typeof data.range; unit: typeof data.unit; metric: typeof data.metric }>) =>
+		`/${queryHref({
+			range: overrides.range ?? data.range,
+			unit: overrides.unit ?? data.unit,
+			metric: overrides.metric ?? data.metric,
+			defaultUnit: data.defaultUnit
+		})}`;
+	const txtHref = $derived(
+		`/plain${queryHref({ range: data.range, unit: data.unit, metric: data.metric, defaultUnit: data.defaultUnit })}`
+	);
+</script>
+
+<svelte:head>
+	<title>{data.title}</title>
+	<meta name="description" content="{data.title} personal running and Fitbit activity stats." />
+</svelte:head>
+
+<main class="wrap">
+	<h1 class="sr-only">{data.title}</h1>
+	<pre class="stats">{data.text}</pre>
+
+	<nav class="bar" aria-label="View filters">
+		<span class="grp">
+			<a href={href({ range: '90d' })} class={{ active: data.range === '90d' }}>90d</a>
+			<a href={href({ range: 'ytd' })} class={{ active: data.range === 'ytd' }}>ytd</a>
+			<a href={href({ range: 'all' })} class={{ active: data.range === 'all' }}>all</a>
+		</span>
+		<span class="grp">
+			<a href={href({ unit: 'km' })} class={{ active: data.unit === 'km' }}>km</a>
+			<a href={href({ unit: 'mi' })} class={{ active: data.unit === 'mi' }}>mi</a>
+		</span>
+		<span class="grp">
+			<a href={href({ metric: 'distance' })} class={{ active: data.metric === 'distance' }}>dist</a>
+			<a href={href({ metric: 'steps' })} class={{ active: data.metric === 'steps' }}>steps</a>
+		</span>
+		<span class="grp">
+			<a href={txtHref}>txt</a>
+		</span>
+	</nav>
+</main>

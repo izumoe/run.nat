@@ -1,0 +1,22 @@
+# Build outputs
+node_modules
+.svelte-kit
+.cloudflare
+.wrangler
+build
+dist
+
+# Local data & env
+data/
+*.db
+*.db-wal
+*.db-shm
+.env
+.env.*
+!.env.example
+.dev.vars
+.dev.vars.*
+
+# OS & logs
+.DS_Store
+*.log

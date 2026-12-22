@@ -1,0 +1,10 @@
+node_modules
+.svelte-kit
+.cloudflare
+.wrangler
+build
+data
+.env
+.env.*
+.dev.vars
+.git
