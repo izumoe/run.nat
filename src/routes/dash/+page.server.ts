@@ -36,6 +36,7 @@ export const load: PageServerLoad = async ({ cookies, url }) => {
 	return {
 		authed: true as const,
 		tab,
+		selectedNight: url.searchParams.get('night') || null,
 		query: opts,
 		summary,
 		daily,

@@ -39,7 +39,7 @@
 						<span class="font-semibold">{z.key}</span>
 						<span class="text-muted-foreground">{z.label}</span>
 					</span>
-					<span class="tabular-nums">{fmtMin(z.sec)}</span>
+					<span class="tabular-nums">{fmtMin(z.sec)} <span class="text-muted-foreground">· {z.pct}%</span></span>
 				</div>
 			{/each}
 		</div>

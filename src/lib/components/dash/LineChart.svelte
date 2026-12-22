@@ -1,4 +1,6 @@
 <script lang="ts">
+	import { monotoneAreaPath, monotonePath, niceScale } from './chart-utils';
+
 	interface SeriesDef {
 		key: string;
 		label: string;
@@ -6,6 +8,7 @@
 		values: Array<number | null>;
 		axis?: 'left' | 'right';
 		format?: (v: number) => string;
+		tickFormat?: (v: number) => string;
 	}
 
 	let {
@@ -22,125 +25,151 @@
 		showArea?: boolean;
 	} = $props();
 
+	const uid = $props.id();
 	let hoverIdx = $state<number | null>(null);
 
+	const MAX_POINTS = 240;
+	const sampled = $derived.by(() => {
+		const n = labels.length;
+		if (n <= MAX_POINTS) return { labels, series };
+		const idxs: number[] = [];
+		for (let i = 0; i < MAX_POINTS; i++) {
+			idxs.push(Math.round((i * (n - 1)) / (MAX_POINTS - 1)));
+		}
+		return {
+			labels: idxs.map((i) => labels[i]),
+			series: series.map((s) => ({ ...s, values: idxs.map((i) => s.values[i] ?? null) }))
+		};
+	});
+
 	const W = 640;
-	const hasRight = $derived(series.some((s) => s.axis === 'right'));
-	const padL = 44;
-	const padR = $derived(hasRight ? 42 : 14);
+	const hasRight = $derived(sampled.series.some((s) => s.axis === 'right'));
+	const padL = 48;
+	const padR = $derived(hasRight ? 48 : 14);
 	const padT = 14;
 	const padB = 28;
 	const plotW = $derived(W - padL - padR);
 	const plotH = $derived(height - padT - padB);
 
-	function calcBounds(axis: 'left' | 'right'): [number, number] {
+	function calcScale(axis: 'left' | 'right') {
 		const vals: number[] = [];
-		for (const s of series) {
+		for (const s of sampled.series) {
 			if ((s.axis ?? 'left') !== axis) continue;
 			for (const v of s.values) if (typeof v === 'number' && Number.isFinite(v)) vals.push(v);
 		}
-		if (vals.length === 0) return [0, 100];
-		const min = Math.min(...vals);
-		const max = Math.max(...vals);
-		const span = max - min;
-		const pad = span > 0 ? span * 0.14 : Math.max(1, Math.abs(min) * 0.1);
-		return [min - pad, max + pad];
+		if (vals.length === 0) return niceScale(0, 100, 4);
+		return niceScale(Math.min(...vals), Math.max(...vals), 4);
 	}
 
-	const leftBounds = $derived(calcBounds('left'));
-	const rightBounds = $derived(calcBounds('right'));
-	const labelEvery = $derived(Math.max(1, Math.ceil(labels.length / 7)));
+	const leftScale = $derived(calcScale('left'));
+	const rightScale = $derived(calcScale('right'));
+	const labelEvery = $derived(Math.max(1, Math.ceil(sampled.labels.length / 7)));
 
 	function xAt(i: number): number {
-		if (labels.length <= 1) return padL + plotW / 2;
-		return padL + (i / (labels.length - 1)) * plotW;
+		if (sampled.labels.length <= 1) return padL + plotW / 2;
+		return padL + (i / (sampled.labels.length - 1)) * plotW;
 	}
 
 	function yAt(v: number, axis: 'left' | 'right'): number {
-		const [lo, hi] = axis === 'right' ? rightBounds : leftBounds;
-		const norm = hi === lo ? 0.5 : (v - lo) / (hi - lo);
+		const sc = axis === 'right' ? rightScale : leftScale;
+		const norm = sc.max === sc.min ? 0.5 : (v - sc.min) / (sc.max - sc.min);
 		const clamped = Math.max(0, Math.min(1, norm));
 		if (axis === 'left' && invertLeft) return padT + clamped * plotH;
 		return padT + plotH - clamped * plotH;
 	}
 
-	function linePath(s: SeriesDef): string {
+	function contiguousSegments(s: SeriesDef): Array<Array<[number, number]>> {
 		const axis = s.axis ?? 'left';
-		let d = '';
-		let open = false;
+		const runs: Array<Array<[number, number]>> = [];
+		let current: Array<[number, number]> = [];
 		for (let i = 0; i < s.values.length; i++) {
 			const v = s.values[i];
 			if (typeof v !== 'number' || !Number.isFinite(v)) {
-				open = false;
+				if (current.length > 0) {
+					runs.push(current);
+					current = [];
+				}
 				continue;
 			}
-			d += `${open ? 'L' : 'M'}${xAt(i).toFixed(1)},${yAt(v, axis).toFixed(1)} `;
-			open = true;
+			current.push([xAt(i), yAt(v, axis)]);
 		}
-		return d.trim();
+		if (current.length > 0) runs.push(current);
+		return runs;
 	}
 
-	function areaPath(s: SeriesDef): string {
-		const pts: Array<[number, number]> = [];
-		const axis = s.axis ?? 'left';
-		for (let i = 0; i < s.values.length; i++) {
-			const v = s.values[i];
-			if (typeof v !== 'number' || !Number.isFinite(v)) continue;
-			pts.push([xAt(i), yAt(v, axis)]);
-		}
-		if (pts.length < 2) return '';
-		const baseY = padT + plotH;
-		const top = pts.map(([x, y], idx) => `${idx === 0 ? 'M' : 'L'}${x.toFixed(1)},${y.toFixed(1)}`).join(' ');
-		return `${top} L${pts[pts.length - 1][0].toFixed(1)},${baseY} L${pts[0][0].toFixed(1)},${baseY} Z`;
+	function seriesPaths(s: SeriesDef): string[] {
+		return contiguousSegments(s).map((run) => monotonePath(run)).filter(Boolean);
 	}
 
-	const fmtAxis = (s: SeriesDef | undefined, v: number) => (s?.format ? s.format(v) : String(Math.round(v)));
-	const primaryLeft = $derived(series.find((s) => (s.axis ?? 'left') === 'left'));
-	const primaryRight = $derived(series.find((s) => s.axis === 'right'));
+	function defaultTickFormat(v: number, step: number): string {
+		const dec = step < 1 ? 1 : 0;
+		return v.toLocaleString('en-US', { minimumFractionDigits: dec, maximumFractionDigits: dec });
+	}
+
+	const primaryLeft = $derived(sampled.series.find((s) => (s.axis ?? 'left') === 'left'));
+	const primaryRight = $derived(sampled.series.find((s) => s.axis === 'right'));
 
 	const leftTicks = $derived(
-		[0, 0.25, 0.5, 0.75, 1].map((t) => {
-			const v = leftBounds[0] + t * (leftBounds[1] - leftBounds[0]);
-			return { y: yAt(v, 'left'), label: fmtAxis(primaryLeft, v) };
-		})
-	);
-	const rightTicks = $derived(
-		[0, 0.5, 1].map((t) => {
-			const v = rightBounds[0] + t * (rightBounds[1] - rightBounds[0]);
-			return { y: yAt(v, 'right'), label: fmtAxis(primaryRight, v) };
-		})
-	);
-	const renderedSeries = $derived(
-		series.map((s) => ({
-			...s,
-			path: linePath(s)
+		leftScale.ticks.map((v) => ({
+			y: yAt(v, 'left'),
+			label: primaryLeft?.tickFormat ? primaryLeft.tickFormat(v) : defaultTickFormat(v, leftScale.step)
 		}))
 	);
-	const firstAreaPath = $derived(showArea && series.length === 1 ? areaPath(series[0]) : '');
+	const rightTicks = $derived(
+		rightScale.ticks
+			.filter((_, i, arr) => arr.length <= 4 || i % 2 === 0 || i === arr.length - 1)
+			.map((v) => ({
+				y: yAt(v, 'right'),
+				label: primaryRight?.tickFormat ? primaryRight.tickFormat(v) : defaultTickFormat(v, rightScale.step)
+			}))
+	);
+
+	const renderedSeries = $derived(
+		sampled.series.map((s) => ({
+			...s,
+			paths: seriesPaths(s)
+		}))
+	);
+
+	const firstAreaPaths = $derived.by(() => {
+		if (!showArea || sampled.series.length !== 1) return [];
+		const baseY = padT + plotH;
+		return contiguousSegments(sampled.series[0])
+			.filter((run) => run.length >= 2)
+			.map((run) => monotoneAreaPath(run, baseY))
+			.filter(Boolean);
+	});
+
+	const gradientId = $derived(`area-${uid}`);
 	const hoverX = $derived(hoverIdx !== null ? xAt(hoverIdx) : 0);
 	const hoverLeftPct = $derived(hoverIdx !== null ? Math.min(84, Math.max(16, (xAt(hoverIdx) / W) * 100)) : 50);
 	const hoverDots = $derived(
 		hoverIdx === null
 			? []
-			: series
+			: sampled.series
 					.map((s) => {
 						const val = s.values[hoverIdx!];
 						if (typeof val !== 'number' || !Number.isFinite(val)) return null;
-						return { label: s.label, color: s.color, cy: yAt(val, s.axis ?? 'left'), text: s.format ? s.format(val) : String(val) };
+						return {
+							label: s.label,
+							color: s.color,
+							cy: yAt(val, s.axis ?? 'left'),
+							text: s.format ? s.format(val) : String(val)
+						};
 					})
 					.filter((d): d is NonNullable<typeof d> => d !== null)
 	);
 
 	function onPointerMove(e: MouseEvent) {
-		if (labels.length === 0) return;
+		if (sampled.labels.length === 0) return;
 		const rect = (e.currentTarget as SVGSVGElement).getBoundingClientRect();
 		const relX = ((e.clientX - rect.left) / rect.width) * W;
 		const ratio = Math.max(0, Math.min(1, (relX - padL) / plotW));
-		hoverIdx = Math.round(ratio * Math.max(0, labels.length - 1));
+		hoverIdx = Math.round(ratio * Math.max(0, sampled.labels.length - 1));
 	}
 </script>
 
-{#if labels.length === 0 || series.every((s) => s.values.every((v) => v === null))}
+{#if sampled.labels.length === 0 || sampled.series.every((s) => s.values.every((v) => v === null))}
 	<div class="py-8 text-center text-sm text-muted-foreground">No data in this range.</div>
 {:else}
 	<div class="relative w-full min-w-0" onmouseleave={() => (hoverIdx = null)} role="group" aria-label="Line chart">
@@ -151,6 +180,15 @@
 			role="img"
 			aria-label="Trend line chart"
 		>
+			{#if firstAreaPaths.length > 0}
+				<defs>
+					<linearGradient id={gradientId} x1="0" y1="0" x2="0" y2="1">
+						<stop offset="0%" stop-color={sampled.series[0].color} stop-opacity="0.22" />
+						<stop offset="100%" stop-color={sampled.series[0].color} stop-opacity="0" />
+					</linearGradient>
+				</defs>
+			{/if}
+
 			{#each leftTicks as t}
 				<line x1={padL} x2={W - padR} y1={t.y} y2={t.y} stroke="var(--border)" stroke-dasharray="3 3" />
 				<text x={padL - 8} y={t.y + 4} text-anchor="end" font-size="11" fill="var(--muted-foreground)">
@@ -166,18 +204,18 @@
 				{/each}
 			{/if}
 
-			{#if firstAreaPath}
-				<path d={firstAreaPath} fill={series[0].color} opacity="0.12" />
-			{/if}
-
-			{#each renderedSeries as s}
-				{#if s.path}
-					<path d={s.path} fill="none" stroke={s.color} stroke-width="2" stroke-linejoin="round" stroke-linecap="round" />
-				{/if}
+			{#each firstAreaPaths as areaD}
+				<path d={areaD} fill="url(#{gradientId})" />
 			{/each}
 
-			{#each labels as lbl, i}
-				{#if i % labelEvery === 0 || i === labels.length - 1}
+			{#each renderedSeries as s}
+				{#each s.paths as d}
+					<path {d} fill="none" stroke={s.color} stroke-width="2" stroke-linejoin="round" stroke-linecap="round" />
+				{/each}
+			{/each}
+
+			{#each sampled.labels as lbl, i}
+				{#if i % labelEvery === 0 || i === sampled.labels.length - 1}
 					<text x={xAt(i)} y={height - 8} text-anchor="middle" font-size="11" fill="var(--muted-foreground)">
 						{lbl}
 					</text>
@@ -192,12 +230,12 @@
 			{/if}
 		</svg>
 
-		{#if hoverIdx !== null && labels[hoverIdx]}
+		{#if hoverIdx !== null && sampled.labels[hoverIdx]}
 			<div
 				class="pointer-events-none absolute top-1.5 z-10 -translate-x-1/2 whitespace-nowrap rounded-md border border-border bg-popover px-2.5 py-2 text-xs leading-snug text-popover-foreground tabular-nums shadow-md"
 				style="left:{hoverLeftPct}%;"
 			>
-				<div class="mb-0.5 font-semibold">{labels[hoverIdx]}</div>
+				<div class="mb-0.5 font-semibold">{sampled.labels[hoverIdx]}</div>
 				{#each hoverDots as dot}
 					<div class="flex items-center gap-1.5">
 						<span class="inline-block size-2 rounded-full" style="background:{dot.color};"></span>

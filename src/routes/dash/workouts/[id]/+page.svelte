@@ -28,6 +28,7 @@
 		const span = Math.max(1, slowestPace - fastestPace);
 		return data.details.splits.map((sp) => ({
 			...sp,
+			isFastest: typeof sp.avg_pace_sec_per_km === 'number' && sp.avg_pace_sec_per_km > 0 && sp.avg_pace_sec_per_km === fastestPace,
 			relPct: sp.avg_pace_sec_per_km
 				? Math.max(15, Math.min(100, Math.round(100 - ((sp.avg_pace_sec_per_km - fastestPace) / span) * 65)))
 				: 0
@@ -38,7 +39,7 @@
 {#if data.authed}
 	<div class="flex flex-wrap items-end justify-between gap-3">
 		<div>
-			<div class="mb-2">
+			<div class="no-print mb-2">
 				<Button variant="ghost" size="sm" href="/dash?tab=workouts" class="-ml-2">← Workouts</Button>
 			</div>
 			<h1 class="flex flex-wrap items-center gap-2.5 text-2xl font-semibold tracking-tight">
@@ -53,23 +54,23 @@
 			</p>
 		</div>
 
-		<div class="inline-flex items-center gap-0.5 rounded-lg border border-border bg-muted p-0.5" role="group" aria-label="Units">
+		<div class="no-print inline-flex items-center gap-0.5 rounded-lg border border-border bg-muted p-0.5" role="group" aria-label="Units">
 			<a href="?unit=km" class="rounded-md px-2.5 py-1 text-xs font-medium transition-colors {data.unit === 'km' ? 'bg-background text-foreground shadow-xs' : 'text-muted-foreground hover:text-foreground'}">km</a>
 			<a href="?unit=mi" class="rounded-md px-2.5 py-1 text-xs font-medium transition-colors {data.unit === 'mi' ? 'bg-background text-foreground shadow-xs' : 'text-muted-foreground hover:text-foreground'}">mi</a>
 		</div>
 	</div>
 
 	<section class="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
-		<Card.Root>
-			<Card.Content class="space-y-1">
-				<p class="text-xs font-medium text-muted-foreground">Distance</p>
+		<Card.Root size="sm">
+			<Card.Content class="gap-1">
+				<p class="text-[11px] font-medium uppercase tracking-wider text-muted-foreground">Distance</p>
 				<p class="text-2xl font-bold tracking-tight tabular-nums">{data.workout.distance_m > 0 ? `${fmtDist(data.workout.distance_m, data.unit, 2)} ${data.unit}` : '—'}</p>
 				<p class="text-xs text-muted-foreground tabular-nums">Duration {fmtClock(data.workout.duration_sec)}</p>
 			</Card.Content>
 		</Card.Root>
-		<Card.Root>
-			<Card.Content class="space-y-1">
-				<p class="text-xs font-medium text-muted-foreground">Average Pace</p>
+		<Card.Root size="sm">
+			<Card.Content class="gap-1">
+				<p class="text-[11px] font-medium uppercase tracking-wider text-muted-foreground">Average Pace</p>
 				<p class="text-2xl font-bold tracking-tight tabular-nums">
 					{data.workout.distance_m >= 500 ? `${fmtPace(data.workout.avg_pace_sec_per_km, data.unit)}` : '—'}
 					<span class="text-sm font-medium text-muted-foreground">/{data.unit}</span>
@@ -80,18 +81,18 @@
 				</p>
 			</Card.Content>
 		</Card.Root>
-		<Card.Root>
-			<Card.Content class="space-y-1">
-				<p class="text-xs font-medium text-muted-foreground">Heart Rate</p>
+		<Card.Root size="sm">
+			<Card.Content class="gap-1">
+				<p class="text-[11px] font-medium uppercase tracking-wider text-muted-foreground">Heart Rate</p>
 				<p class="text-2xl font-bold tracking-tight tabular-nums">
 					{data.workout.avg_hr ?? '—'} <span class="text-sm font-medium text-muted-foreground">bpm</span>
 				</p>
 				<p class="text-xs text-muted-foreground tabular-nums">Max {data.details.max_hr ? `${data.details.max_hr} bpm` : '—'} · {data.workout.active_zone_minutes} azm</p>
 			</Card.Content>
 		</Card.Root>
-		<Card.Root>
-			<Card.Content class="space-y-1">
-				<p class="text-xs font-medium text-muted-foreground">Energy &amp; Elevation</p>
+		<Card.Root size="sm">
+			<Card.Content class="gap-1">
+				<p class="text-[11px] font-medium uppercase tracking-wider text-muted-foreground">Energy &amp; Elevation</p>
 				<p class="text-2xl font-bold tracking-tight tabular-nums">
 					{data.details.calories_kcal ?? '—'} <span class="text-sm font-medium text-muted-foreground">kcal</span>
 				</p>
@@ -120,7 +121,16 @@
 				<Card.Content>
 					<LineChart
 						labels={sampleLabels}
-						series={[{ key: 'hr', label: 'HR', color: 'var(--chart-5)', values: data.details.samples.map((s) => s.hr), format: (v) => `${Math.round(v)} bpm` }]}
+						series={[
+							{
+								key: 'hr',
+								label: 'HR',
+								color: 'var(--chart-5)',
+								values: data.details.samples.map((s) => s.hr),
+								tickFormat: (v) => String(Math.round(v)),
+								format: (v) => `${Math.round(v)} bpm`
+							}
+						]}
 					/>
 				</Card.Content>
 			</Card.Root>
@@ -140,6 +150,7 @@
 								label: 'Pace',
 								color: 'var(--chart-2)',
 								values: data.details.samples.map((s) => s.pace_sec_per_km),
+								tickFormat: (v) => fmtPace(v, data.unit),
 								format: (v) => `${fmtPace(v, data.unit)}/${data.unit}`
 							}
 						]}
@@ -174,7 +185,7 @@
 								<Table.Cell class="font-semibold">#{sp.index}</Table.Cell>
 								<Table.Cell class="text-right">{fmtDist(sp.distance_m, data.unit, 2)} {data.unit}</Table.Cell>
 								<Table.Cell class="text-right">{fmtClock(sp.duration_sec)}</Table.Cell>
-								<Table.Cell class="text-right">{fmtPace(sp.avg_pace_sec_per_km, data.unit)}</Table.Cell>
+								<Table.Cell class="text-right {sp.isFastest ? 'font-medium text-emerald-600 dark:text-emerald-400' : ''}">{fmtPace(sp.avg_pace_sec_per_km, data.unit)}</Table.Cell>
 								<Table.Cell>
 									<span class="inline-block h-2 w-28 overflow-hidden rounded-full bg-muted align-middle">
 										<span class="block h-full rounded-full" style="width:{sp.relPct}%;background:var(--chart-2);"></span>

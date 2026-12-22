@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { goto } from '$app/navigation';
 	import BarChart from '#lib/components/dash/BarChart.svelte';
 	import LineChart from '#lib/components/dash/LineChart.svelte';
 	import SleepHypnogram from '#lib/components/dash/SleepHypnogram.svelte';
@@ -12,19 +13,57 @@
 
 	let { data }: PageProps = $props();
 
+	type WorkoutSortCol =
+		| 'date'
+		| 'type'
+		| 'distance_m'
+		| 'duration_sec'
+		| 'avg_pace_sec_per_km'
+		| 'avg_hr'
+		| 'elevation_m'
+		| 'avg_cadence'
+		| 'calories_kcal';
+	type SleepSortCol =
+		| 'date'
+		| 'duration_sec'
+		| 'deep_sec'
+		| 'rem_sec'
+		| 'light_sec'
+		| 'awake_sec'
+		| 'efficiency_pct';
+
+	const WORKOUT_PAGE_SIZE = 25;
+	const SLEEP_PAGE_SIZE = 14;
+
 	let selectedSleepDate = $state<string | null>(null);
 	let workoutTypeFilter = $state<string>('all');
+	let workoutSortCol = $state<WorkoutSortCol>('date');
+	let workoutSortDir = $state<'asc' | 'desc'>('desc');
+	let workoutPage = $state(0);
+
+	let sleepSortCol = $state<SleepSortCol>('date');
+	let sleepSortDir = $state<'asc' | 'desc'>('desc');
+	let sleepPage = $state(0);
+
+	$effect(() => {
+		if (data.authed && data.selectedNight) {
+			selectedSleepDate = data.selectedNight;
+		}
+	});
 
 	const activeSleepNight = $derived.by(() => {
 		if (!data.authed) return null;
-		if (selectedSleepDate) {
-			const match = data.sleep.sessions.find((s) => s.date === selectedSleepDate);
+		const wanted = selectedSleepDate ?? data.selectedNight;
+		if (wanted) {
+			const match = data.sleep.sessions.find((s) => s.date === wanted);
 			if (match) return match;
 		}
 		return data.sleep.sessions[0] ?? null;
 	});
 
-	const filterHref = (overrides: Partial<{ range: string; unit: string; source: string; tab: string }>) => {
+	const filterHref = (
+		overrides: Partial<{ range: string; unit: string; source: string; tab: string; night: string }>
+	) => {
 		if (!data.authed) return '/dash';
 		const sp = new URLSearchParams();
 		const tab = overrides.tab ?? data.tab;
@@ -35,6 +74,7 @@
 		if (range !== '90d') sp.set('range', range);
 		if (unit !== 'km') sp.set('unit', unit);
 		if (source !== 'all') sp.set('source', source);
+		if (overrides.night) sp.set('night', overrides.night);
 		const qs = sp.toString();
 		return qs ? `/dash?${qs}` : '/dash';
 	};
@@ -53,14 +93,48 @@
 	};
 
 	const fmtDelta = (val: number | null, suffix = '', invertGood = false) => {
-		if (val === null || val === 0) return { text: 'flat vs 30d', cls: '' };
+		if (val === null || val === 0) return { text: 'flat vs 30d', cls: 'text-muted-foreground' };
+		const arrow = val > 0 ? '↑' : '↓';
 		const sign = val > 0 ? '+' : '';
 		const good = invertGood ? val < 0 : val > 0;
 		return {
-			text: `${sign}${val}${suffix} vs 30d`,
+			text: `${arrow} ${sign}${val}${suffix} vs 30d`,
 			cls: good ? 'font-medium text-emerald-600 dark:text-emerald-400' : 'font-medium text-destructive'
 		};
 	};
+
+	function compareNullable(a: number | string | null | undefined, b: number | string | null | undefined, dir: 'asc' | 'desc'): number {
+		const aNull = a === null || a === undefined;
+		const bNull = b === null || b === undefined;
+		if (aNull && bNull) return 0;
+		if (aNull) return 1;
+		if (bNull) return -1;
+		const cmp = typeof a === 'string' && typeof b === 'string' ? a.localeCompare(b) : Number(a) - Number(b);
+		return dir === 'asc' ? cmp : -cmp;
+	}
+
+	function toggleWorkoutSort(col: WorkoutSortCol) {
+		if (workoutSortCol === col) {
+			workoutSortDir = workoutSortDir === 'asc' ? 'desc' : 'asc';
+		} else {
+			workoutSortCol = col;
+			workoutSortDir = col === 'type' || col === 'avg_pace_sec_per_km' ? 'asc' : 'desc';
+		}
+		workoutPage = 0;
+	}
+
+	function toggleSleepSort(col: SleepSortCol) {
+		if (sleepSortCol === col) {
+			sleepSortDir = sleepSortDir === 'asc' ? 'desc' : 'asc';
+		} else {
+			sleepSortCol = col;
+			sleepSortDir = 'desc';
+		}
+		sleepPage = 0;
+	}
+
+	const workoutSortArrow = (col: WorkoutSortCol) => (workoutSortCol === col ? (workoutSortDir === 'asc' ? ' ▲' : ' ▼') : '');
+	const sleepSortArrow = (col: SleepSortCol) => (sleepSortCol === col ? (sleepSortDir === 'asc' ? ' ▲' : ' ▼') : '');
 
 	const workoutTypes = $derived.by(() => {
 		if (!data.authed) return ['all'];
@@ -74,11 +148,29 @@
 		return data.workouts.workouts.filter((w) => w.type === workoutTypeFilter);
 	});
 
+	const sortedWorkouts = $derived(
+		[...filteredWorkouts].sort((a, b) => compareNullable(a[workoutSortCol], b[workoutSortCol], workoutSortDir))
+	);
+	const workoutTotalPages = $derived(Math.max(1, Math.ceil(sortedWorkouts.length / WORKOUT_PAGE_SIZE)));
+	const pagedWorkouts = $derived(
+		sortedWorkouts.slice(workoutPage * WORKOUT_PAGE_SIZE, (workoutPage + 1) * WORKOUT_PAGE_SIZE)
+	);
+	const workoutStartIdx = $derived(sortedWorkouts.length === 0 ? 0 : workoutPage * WORKOUT_PAGE_SIZE + 1);
+	const workoutEndIdx = $derived(Math.min(sortedWorkouts.length, (workoutPage + 1) * WORKOUT_PAGE_SIZE));
+
+	const sortedSleep = $derived.by(() => {
+		if (!data.authed) return [];
+		return [...data.sleep.sessions].sort((a, b) => compareNullable(a[sleepSortCol], b[sleepSortCol], sleepSortDir));
+	});
+	const sleepTotalPages = $derived(Math.max(1, Math.ceil(sortedSleep.length / SLEEP_PAGE_SIZE)));
+	const pagedSleep = $derived(sortedSleep.slice(sleepPage * SLEEP_PAGE_SIZE, (sleepPage + 1) * SLEEP_PAGE_SIZE));
+	const sleepStartIdx = $derived(sortedSleep.length === 0 ? 0 : sleepPage * SLEEP_PAGE_SIZE + 1);
+	const sleepEndIdx = $derived(Math.min(sortedSleep.length, (sleepPage + 1) * SLEEP_PAGE_SIZE));
+
 	const unit = $derived(data.authed ? data.query.unit : 'km');
 	const dailyPts = $derived(data.authed ? data.daily.points : []);
 	const dailyLabels = $derived(dailyPts.map((p) => p.date.slice(5)));
 	const rhrDelta = $derived(data.authed ? fmtDelta(data.summary.vitals.rhr_delta, ' bpm', true) : { text: '', cls: '' });
-	const hrvDelta = $derived(data.authed ? fmtDelta(data.summary.vitals.hrv_delta, ' ms', false) : { text: '', cls: '' });
 	const sleepDelta = $derived(
 		data.authed
 			? fmtDelta(data.summary.sleep.sleep_delta_sec !== null ? Math.round(data.summary.sleep.sleep_delta_sec / 60) : null, 'm', false)
@@ -95,14 +187,14 @@
 				{:else if data.tab === 'workouts'}Workouts
 				{:else}Overview{/if}
 			</h1>
-			<p class="mt-0.5 text-xs text-muted-foreground">
+			<p class="mt-0.5 text-xs text-muted-foreground tabular-nums">
 				{data.summary.from} – {data.summary.to}
 				{#if data.summary.source !== 'all'} · source: {data.summary.source}{/if}
 				· {data.summary.totals.days} days
 			</p>
 		</div>
 
-		<div class="flex flex-wrap items-center gap-2">
+		<div class="no-print flex flex-wrap items-center gap-2">
 			<div class="inline-flex items-center gap-0.5 rounded-lg border border-border bg-muted p-0.5" role="group" aria-label="Time range">
 				{#each ['30d', '90d', 'ytd', 'all'] as r}
 					<a
@@ -142,23 +234,23 @@
 
 	{#if data.tab === 'overview'}
 		<section class="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
-			<Card.Root>
-				<Card.Content class="space-y-1">
-					<p class="text-xs font-medium text-muted-foreground">Distance &amp; Runs</p>
-					<p class="text-2xl font-bold tracking-tight tabular-nums">{fmtDist(data.summary.totals.distance_m, unit, 1)} {unit}</p>
+			<Card.Root size="sm">
+				<Card.Content class="gap-1">
+					<p class="text-[11px] font-medium uppercase tracking-wider text-muted-foreground">Distance &amp; Runs</p>
+					<p class="text-2xl font-bold tracking-tight tabular-nums">{fmtDist(data.summary.totals.distance_m, unit, 1)} <span class="text-sm font-medium text-muted-foreground">{unit}</span></p>
 					<p class="text-xs text-muted-foreground tabular-nums">{data.summary.totals.runs} runs · {data.summary.totals.workouts} workouts · streak {data.summary.consistency.streak}d</p>
 				</Card.Content>
 			</Card.Root>
-			<Card.Root>
-				<Card.Content class="space-y-1">
-					<p class="text-xs font-medium text-muted-foreground">Avg Daily Steps</p>
+			<Card.Root size="sm">
+				<Card.Content class="gap-1">
+					<p class="text-[11px] font-medium uppercase tracking-wider text-muted-foreground">Avg Daily Steps</p>
 					<p class="text-2xl font-bold tracking-tight tabular-nums">{data.summary.totals.avg_daily_steps.toLocaleString('en-US')}</p>
-					<p class="text-xs text-muted-foreground tabular-nums">{data.summary.totals.avg_daily_azm} avg AZM/day · {(data.summary.totals.steps / 1000).toFixed(0)}k total</p>
+					<p class="text-xs text-muted-foreground tabular-nums">{data.summary.totals.avg_daily_azm} AZM/day · {(data.summary.totals.steps / 1000).toFixed(0)}k total</p>
 				</Card.Content>
 			</Card.Root>
-			<Card.Root>
-				<Card.Content class="space-y-1">
-					<p class="text-xs font-medium text-muted-foreground">Sleep Avg (7d)</p>
+			<Card.Root size="sm">
+				<Card.Content class="gap-1">
+					<p class="text-[11px] font-medium uppercase tracking-wider text-muted-foreground">Sleep Avg (7d)</p>
 					<p class="text-2xl font-bold tracking-tight tabular-nums">{fmtDurationHM(data.summary.sleep.sleep_7d_sec ?? data.summary.sleep.avg_duration_sec)}</p>
 					<p class="text-xs text-muted-foreground tabular-nums">
 						{#if data.summary.sleep.avg_efficiency_pct !== null}{data.summary.sleep.avg_efficiency_pct}% eff · {/if}
@@ -166,15 +258,14 @@
 					</p>
 				</Card.Content>
 			</Card.Root>
-			<Card.Root>
-				<Card.Content class="space-y-1">
-					<p class="text-xs font-medium text-muted-foreground">Resting HR &amp; HRV (7d)</p>
+			<Card.Root size="sm">
+				<Card.Content class="gap-1">
+					<p class="text-[11px] font-medium uppercase tracking-wider text-muted-foreground">Resting HR (7d)</p>
 					<p class="text-2xl font-bold tracking-tight tabular-nums">
 						{data.summary.vitals.rhr_7d ?? data.summary.vitals.range_avg_rhr ?? '—'} <span class="text-sm font-medium text-muted-foreground">bpm</span>
 					</p>
 					<p class="text-xs text-muted-foreground tabular-nums">
-						<span class={rhrDelta.cls}>{rhrDelta.text}</span> · HRV {data.summary.vitals.hrv_7d ?? data.summary.vitals.range_avg_hrv ?? '—'} ms
-						(<span class={hrvDelta.cls}>{hrvDelta.text}</span>)
+						HRV {data.summary.vitals.hrv_7d ?? data.summary.vitals.range_avg_hrv ?? '—'} ms · <span class={rhrDelta.cls}>{rhrDelta.text}</span>
 					</p>
 				</Card.Content>
 			</Card.Root>
@@ -200,18 +291,24 @@
 			</Card.Root>
 
 			<Card.Root>
-				<Card.Header class="flex flex-row items-start justify-between gap-2">
-					<div class="space-y-1">
-						<Card.Title>Sleep Stages</Card.Title>
-						<Card.Description>Recent 28 nights (dashed line = 8h target)</Card.Description>
-					</div>
-					<Button variant="ghost" size="sm" href={filterHref({ tab: 'sleep' })}>View →</Button>
+				<Card.Header>
+					<Card.Title>Sleep Stages</Card.Title>
+					<Card.Description>Recent 28 nights (dashed line = 8h target)</Card.Description>
+					<Card.Action class="no-print">
+						<Button variant="ghost" size="sm" href={filterHref({ tab: 'sleep' })}>View →</Button>
+					</Card.Action>
 				</Card.Header>
 				<Card.Content>
+					<div class="flex flex-wrap items-center gap-3 text-xs text-muted-foreground">
+						<span class="inline-flex items-center gap-1.5"><span class="inline-block size-2.5 rounded-[2px]" style="background:var(--sleep-deep);"></span>Deep</span>
+						<span class="inline-flex items-center gap-1.5"><span class="inline-block size-2.5 rounded-[2px]" style="background:var(--sleep-rem);"></span>REM</span>
+						<span class="inline-flex items-center gap-1.5"><span class="inline-block size-2.5 rounded-[2px]" style="background:var(--sleep-light);"></span>Light</span>
+						<span class="inline-flex items-center gap-1.5"><span class="inline-block size-2.5 rounded-[2px]" style="background:var(--sleep-awake);"></span>Awake</span>
+					</div>
 					<SleepStagesChart
 						nights={data.sleep.sessions.slice(0, 28)}
 						onSelect={(d) => {
-							selectedSleepDate = d;
+							void goto(filterHref({ tab: 'sleep', night: d }));
 						}}
 					/>
 				</Card.Content>
@@ -220,22 +317,38 @@
 
 		<section class="grid grid-cols-1 gap-4 lg:grid-cols-2">
 			<Card.Root>
-				<Card.Header class="flex flex-row items-start justify-between gap-2">
-					<div class="space-y-1">
-						<Card.Title>Recovery Trend</Card.Title>
-						<Card.Description>Resting heart rate (left) vs HRV ms (right)</Card.Description>
-					</div>
-					<div class="flex items-center gap-3 text-xs text-muted-foreground">
-						<span class="inline-flex items-center gap-1.5"><span class="inline-block size-2.5 rounded-[2px]" style="background:var(--chart-5);"></span>RHR</span>
-						<span class="inline-flex items-center gap-1.5"><span class="inline-block size-2.5 rounded-[2px]" style="background:var(--chart-2);"></span>HRV</span>
-					</div>
+				<Card.Header>
+					<Card.Title>Recovery Trend</Card.Title>
+					<Card.Description>Resting heart rate (left) vs HRV ms (right)</Card.Description>
+					<Card.Action>
+						<div class="flex items-center gap-3 text-xs text-muted-foreground">
+							<span class="inline-flex items-center gap-1.5"><span class="inline-block size-2.5 rounded-[2px]" style="background:var(--chart-5);"></span>RHR</span>
+							<span class="inline-flex items-center gap-1.5"><span class="inline-block size-2.5 rounded-[2px]" style="background:var(--chart-2);"></span>HRV</span>
+						</div>
+					</Card.Action>
 				</Card.Header>
 				<Card.Content>
 					<LineChart
 						labels={dailyLabels}
 						series={[
-							{ key: 'rhr', label: 'RHR', color: 'var(--chart-5)', values: dailyPts.map((p) => p.resting_hr), axis: 'left', format: (v) => `${Math.round(v)} bpm` },
-							{ key: 'hrv', label: 'HRV', color: 'var(--chart-2)', values: dailyPts.map((p) => p.hrv_ms), axis: 'right', format: (v) => `${v.toFixed(1)} ms` }
+							{
+								key: 'rhr',
+								label: 'RHR',
+								color: 'var(--chart-5)',
+								values: dailyPts.map((p) => p.resting_hr),
+								axis: 'left',
+								tickFormat: (v) => String(Math.round(v)),
+								format: (v) => `${Math.round(v)} bpm`
+							},
+							{
+								key: 'hrv',
+								label: 'HRV',
+								color: 'var(--chart-2)',
+								values: dailyPts.map((p) => p.hrv_ms),
+								axis: 'right',
+								tickFormat: (v) => String(Math.round(v)),
+								format: (v) => `${v.toFixed(1)} ms`
+							}
 						]}
 					/>
 				</Card.Content>
@@ -250,7 +363,14 @@
 					<LineChart
 						labels={dailyLabels}
 						series={[
-							{ key: 'vo2', label: 'VO₂ max', color: 'var(--chart-3)', values: dailyPts.map((p) => p.vo2_max), format: (v) => v.toFixed(1) }
+							{
+								key: 'vo2',
+								label: 'VO₂ max',
+								color: 'var(--chart-3)',
+								values: dailyPts.map((p) => p.vo2_max),
+								tickFormat: (v) => v.toFixed(1),
+								format: (v) => v.toFixed(1)
+							}
 						]}
 					/>
 				</Card.Content>
@@ -258,12 +378,12 @@
 		</section>
 
 		<Card.Root>
-			<Card.Header class="flex flex-row items-start justify-between gap-2">
-				<div class="space-y-1">
-					<Card.Title>Recent Workouts</Card.Title>
-					<Card.Description>Click any row for splits, HR zones, and telemetry curves</Card.Description>
-				</div>
-				<Button variant="ghost" size="sm" href={filterHref({ tab: 'workouts' })}>All {data.workouts.total} →</Button>
+			<Card.Header>
+				<Card.Title>Recent Workouts</Card.Title>
+				<Card.Description>Click any row for splits, HR zones, and telemetry curves</Card.Description>
+				<Card.Action class="no-print">
+					<Button variant="ghost" size="sm" href={filterHref({ tab: 'workouts' })}>All {data.workouts.total} →</Button>
+				</Card.Action>
 			</Card.Header>
 			<Card.Content>
 				<Table.Root class="tabular-nums">
@@ -307,30 +427,30 @@
 
 	{:else if data.tab === 'sleep'}
 		<section class="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
-			<Card.Root>
-				<Card.Content class="space-y-1">
-					<p class="text-xs font-medium text-muted-foreground">Avg Time Asleep</p>
+			<Card.Root size="sm">
+				<Card.Content class="gap-1">
+					<p class="text-[11px] font-medium uppercase tracking-wider text-muted-foreground">Avg Time Asleep</p>
 					<p class="text-2xl font-bold tracking-tight tabular-nums">{fmtDurationHM(data.sleep.summary.avg_duration_sec)}</p>
 					<p class="text-xs text-muted-foreground tabular-nums">{data.sleep.summary.nights} nights tracked</p>
 				</Card.Content>
 			</Card.Root>
-			<Card.Root>
-				<Card.Content class="space-y-1">
-					<p class="text-xs font-medium text-muted-foreground">Avg Deep</p>
+			<Card.Root size="sm">
+				<Card.Content class="gap-1">
+					<p class="text-[11px] font-medium uppercase tracking-wider text-muted-foreground">Avg Deep</p>
 					<p class="text-2xl font-bold tracking-tight tabular-nums">{fmtDurationHM(data.sleep.summary.avg_deep_sec)}</p>
 					<p class="text-xs text-muted-foreground tabular-nums">REM {fmtDurationHM(data.sleep.summary.avg_rem_sec)} · Awake {fmtDurationHM(data.sleep.summary.avg_awake_sec)}</p>
 				</Card.Content>
 			</Card.Root>
-			<Card.Root>
-				<Card.Content class="space-y-1">
-					<p class="text-xs font-medium text-muted-foreground">Avg Efficiency</p>
+			<Card.Root size="sm">
+				<Card.Content class="gap-1">
+					<p class="text-[11px] font-medium uppercase tracking-wider text-muted-foreground">Avg Efficiency</p>
 					<p class="text-2xl font-bold tracking-tight tabular-nums">{data.sleep.summary.avg_efficiency_pct ?? '—'}%</p>
 					<p class="text-xs text-muted-foreground tabular-nums">Light avg {fmtDurationHM(data.sleep.summary.avg_light_sec)}</p>
 				</Card.Content>
 			</Card.Root>
-			<Card.Root>
-				<Card.Content class="space-y-1">
-					<p class="text-xs font-medium text-muted-foreground">Avg Bedtime (UTC)</p>
+			<Card.Root size="sm">
+				<Card.Content class="gap-1">
+					<p class="text-[11px] font-medium uppercase tracking-wider text-muted-foreground">Avg Bedtime (UTC)</p>
 					<p class="text-2xl font-bold tracking-tight tabular-nums">{fmtUtcTime(data.sleep.summary.avg_bedtime_min_utc)}</p>
 					<p class="text-xs text-muted-foreground tabular-nums">Wake avg {fmtUtcTime(data.sleep.summary.avg_wake_min_utc)} UTC</p>
 				</Card.Content>
@@ -338,17 +458,17 @@
 		</section>
 
 		<Card.Root>
-			<Card.Header class="flex flex-wrap items-start justify-between gap-2 sm:flex-row">
-				<div class="space-y-1">
-					<Card.Title>Nightly Sleep Architecture</Card.Title>
-					<Card.Description>Click any bar to inspect that night's hypnogram below</Card.Description>
-				</div>
-				<div class="flex flex-wrap items-center gap-3 text-xs text-muted-foreground">
-					<span class="inline-flex items-center gap-1.5"><span class="inline-block size-2.5 rounded-[2px]" style="background:var(--sleep-deep);"></span>Deep</span>
-					<span class="inline-flex items-center gap-1.5"><span class="inline-block size-2.5 rounded-[2px]" style="background:var(--sleep-rem);"></span>REM</span>
-					<span class="inline-flex items-center gap-1.5"><span class="inline-block size-2.5 rounded-[2px]" style="background:var(--sleep-light);"></span>Light</span>
-					<span class="inline-flex items-center gap-1.5"><span class="inline-block size-2.5 rounded-[2px]" style="background:var(--sleep-awake);"></span>Awake</span>
-				</div>
+			<Card.Header>
+				<Card.Title>Nightly Sleep Architecture</Card.Title>
+				<Card.Description>Click any bar to inspect that night's hypnogram below</Card.Description>
+				<Card.Action>
+					<div class="flex flex-wrap items-center gap-3 text-xs text-muted-foreground">
+						<span class="inline-flex items-center gap-1.5"><span class="inline-block size-2.5 rounded-[2px]" style="background:var(--sleep-deep);"></span>Deep</span>
+						<span class="inline-flex items-center gap-1.5"><span class="inline-block size-2.5 rounded-[2px]" style="background:var(--sleep-rem);"></span>REM</span>
+						<span class="inline-flex items-center gap-1.5"><span class="inline-block size-2.5 rounded-[2px]" style="background:var(--sleep-light);"></span>Light</span>
+						<span class="inline-flex items-center gap-1.5"><span class="inline-block size-2.5 rounded-[2px]" style="background:var(--sleep-awake);"></span>Awake</span>
+					</div>
+				</Card.Action>
 			</Card.Header>
 			<Card.Content>
 				<SleepStagesChart
@@ -364,19 +484,19 @@
 
 		{#if activeSleepNight}
 			<Card.Root>
-				<Card.Header class="flex flex-row items-start justify-between gap-2">
-					<div class="space-y-1">
-						<Card.Title>Hypnogram — {activeSleepNight.date}</Card.Title>
-						<Card.Description>
-							{fmtDurationHM(activeSleepNight.duration_sec)} asleep ·
-							Deep {fmtDurationHM(activeSleepNight.deep_sec)} ·
-							REM {fmtDurationHM(activeSleepNight.rem_sec)} ·
-							Light {fmtDurationHM(activeSleepNight.light_sec)} ·
-							Awake {fmtDurationHM(activeSleepNight.awake_sec)}
-							{#if activeSleepNight.efficiency_pct !== null} · {activeSleepNight.efficiency_pct}% eff{/if}
-						</Card.Description>
-					</div>
-					<Badge variant="outline">{activeSleepNight.source}</Badge>
+				<Card.Header>
+					<Card.Title>Hypnogram — {activeSleepNight.date}</Card.Title>
+					<Card.Description>
+						{fmtDurationHM(activeSleepNight.duration_sec)} asleep ·
+						Deep {fmtDurationHM(activeSleepNight.deep_sec)} ·
+						REM {fmtDurationHM(activeSleepNight.rem_sec)} ·
+						Light {fmtDurationHM(activeSleepNight.light_sec)} ·
+						Awake {fmtDurationHM(activeSleepNight.awake_sec)}
+						{#if activeSleepNight.efficiency_pct !== null} · {activeSleepNight.efficiency_pct}% eff{/if}
+					</Card.Description>
+					<Card.Action>
+						<Badge variant="outline">{activeSleepNight.source}</Badge>
+					</Card.Action>
 				</Card.Header>
 				<Card.Content>
 					<SleepHypnogram
@@ -391,23 +511,38 @@
 		<Card.Root>
 			<Card.Header>
 				<Card.Title>Sleep Log</Card.Title>
+				<Card.Description>Click any column to sort or any row to inspect its hypnogram</Card.Description>
 			</Card.Header>
 			<Card.Content>
 				<Table.Root class="tabular-nums">
 					<Table.Header>
 						<Table.Row>
-							<Table.Head>Date</Table.Head>
-							<Table.Head class="text-right">Asleep</Table.Head>
-							<Table.Head class="text-right">Deep</Table.Head>
-							<Table.Head class="text-right">REM</Table.Head>
-							<Table.Head class="text-right">Light</Table.Head>
-							<Table.Head class="text-right">Awake</Table.Head>
-							<Table.Head class="text-right">Eff</Table.Head>
+							<Table.Head>
+								<button type="button" class="cursor-pointer font-medium hover:text-foreground" onclick={() => toggleSleepSort('date')}>Date{sleepSortArrow('date')}</button>
+							</Table.Head>
+							<Table.Head class="text-right">
+								<button type="button" class="cursor-pointer font-medium hover:text-foreground" onclick={() => toggleSleepSort('duration_sec')}>Asleep{sleepSortArrow('duration_sec')}</button>
+							</Table.Head>
+							<Table.Head class="text-right">
+								<button type="button" class="cursor-pointer font-medium hover:text-foreground" onclick={() => toggleSleepSort('deep_sec')}>Deep{sleepSortArrow('deep_sec')}</button>
+							</Table.Head>
+							<Table.Head class="text-right">
+								<button type="button" class="cursor-pointer font-medium hover:text-foreground" onclick={() => toggleSleepSort('rem_sec')}>REM{sleepSortArrow('rem_sec')}</button>
+							</Table.Head>
+							<Table.Head class="text-right">
+								<button type="button" class="cursor-pointer font-medium hover:text-foreground" onclick={() => toggleSleepSort('light_sec')}>Light{sleepSortArrow('light_sec')}</button>
+							</Table.Head>
+							<Table.Head class="text-right">
+								<button type="button" class="cursor-pointer font-medium hover:text-foreground" onclick={() => toggleSleepSort('awake_sec')}>Awake{sleepSortArrow('awake_sec')}</button>
+							</Table.Head>
+							<Table.Head class="text-right">
+								<button type="button" class="cursor-pointer font-medium hover:text-foreground" onclick={() => toggleSleepSort('efficiency_pct')}>Eff{sleepSortArrow('efficiency_pct')}</button>
+							</Table.Head>
 							<Table.Head>Source</Table.Head>
 						</Table.Row>
 					</Table.Header>
 					<Table.Body>
-						{#each data.sleep.sessions.slice(0, 21) as n}
+						{#each pagedSleep as n}
 							<Table.Row
 								class="cursor-pointer {activeSleepNight?.date === n.date ? 'bg-muted/70' : ''}"
 								onclick={() => {
@@ -426,35 +561,45 @@
 						{/each}
 					</Table.Body>
 				</Table.Root>
+
+				{#if sortedSleep.length > SLEEP_PAGE_SIZE}
+					<div class="no-print flex flex-wrap items-center justify-between gap-2 pt-1 text-xs text-muted-foreground tabular-nums">
+						<span>Showing {sleepStartIdx}–{sleepEndIdx} of {sortedSleep.length}</span>
+						<div class="flex items-center gap-2">
+							<Button variant="outline" size="sm" disabled={sleepPage === 0} onclick={() => (sleepPage = Math.max(0, sleepPage - 1))}>Previous</Button>
+							<Button variant="outline" size="sm" disabled={sleepPage >= sleepTotalPages - 1} onclick={() => (sleepPage = Math.min(sleepTotalPages - 1, sleepPage + 1))}>Next</Button>
+						</div>
+					</div>
+				{/if}
 			</Card.Content>
 		</Card.Root>
 
 	{:else if data.tab === 'vitals'}
 		<section class="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
-			<Card.Root>
-				<Card.Content class="space-y-1">
-					<p class="text-xs font-medium text-muted-foreground">Avg Resting HR</p>
+			<Card.Root size="sm">
+				<Card.Content class="gap-1">
+					<p class="text-[11px] font-medium uppercase tracking-wider text-muted-foreground">Avg Resting HR</p>
 					<p class="text-2xl font-bold tracking-tight tabular-nums">{data.summary.vitals.range_avg_rhr ?? '—'} <span class="text-sm font-medium text-muted-foreground">bpm</span></p>
 					<p class="text-xs text-muted-foreground tabular-nums">7d avg: {data.summary.vitals.rhr_7d ?? '—'} bpm</p>
 				</Card.Content>
 			</Card.Root>
-			<Card.Root>
-				<Card.Content class="space-y-1">
-					<p class="text-xs font-medium text-muted-foreground">Avg HRV</p>
+			<Card.Root size="sm">
+				<Card.Content class="gap-1">
+					<p class="text-[11px] font-medium uppercase tracking-wider text-muted-foreground">Avg HRV</p>
 					<p class="text-2xl font-bold tracking-tight tabular-nums">{data.summary.vitals.range_avg_hrv ?? '—'} <span class="text-sm font-medium text-muted-foreground">ms</span></p>
 					<p class="text-xs text-muted-foreground tabular-nums">7d avg: {data.summary.vitals.hrv_7d ?? '—'} ms</p>
 				</Card.Content>
 			</Card.Root>
-			<Card.Root>
-				<Card.Content class="space-y-1">
-					<p class="text-xs font-medium text-muted-foreground">SpO₂ &amp; Resp Rate</p>
+			<Card.Root size="sm">
+				<Card.Content class="gap-1">
+					<p class="text-[11px] font-medium uppercase tracking-wider text-muted-foreground">SpO₂ &amp; Resp Rate</p>
 					<p class="text-2xl font-bold tracking-tight tabular-nums">{data.summary.vitals.range_avg_spo2 ?? '—'}%</p>
 					<p class="text-xs text-muted-foreground tabular-nums">{data.summary.vitals.range_avg_resp_rate ?? '—'} br/min avg</p>
 				</Card.Content>
 			</Card.Root>
-			<Card.Root>
-				<Card.Content class="space-y-1">
-					<p class="text-xs font-medium text-muted-foreground">VO₂ Max &amp; Weight</p>
+			<Card.Root size="sm">
+				<Card.Content class="gap-1">
+					<p class="text-[11px] font-medium uppercase tracking-wider text-muted-foreground">VO₂ Max &amp; Weight</p>
 					<p class="text-2xl font-bold tracking-tight tabular-nums">{data.summary.vitals.range_avg_vo2 ?? '—'}</p>
 					<p class="text-xs text-muted-foreground tabular-nums">
 						{#if data.summary.vitals.latest_weight_kg !== null}{data.summary.vitals.latest_weight_kg} kg latest{:else}No weight logged{/if}
@@ -472,7 +617,16 @@
 				<Card.Content>
 					<LineChart
 						labels={dailyLabels}
-						series={[{ key: 'rhr', label: 'RHR', color: 'var(--chart-5)', values: dailyPts.map((p) => p.resting_hr), format: (v) => `${Math.round(v)} bpm` }]}
+						series={[
+							{
+								key: 'rhr',
+								label: 'RHR',
+								color: 'var(--chart-5)',
+								values: dailyPts.map((p) => p.resting_hr),
+								tickFormat: (v) => String(Math.round(v)),
+								format: (v) => `${Math.round(v)} bpm`
+							}
+						]}
 					/>
 				</Card.Content>
 			</Card.Root>
@@ -485,7 +639,16 @@
 				<Card.Content>
 					<LineChart
 						labels={dailyLabels}
-						series={[{ key: 'hrv', label: 'HRV', color: 'var(--chart-2)', values: dailyPts.map((p) => p.hrv_ms), format: (v) => `${v.toFixed(1)} ms` }]}
+						series={[
+							{
+								key: 'hrv',
+								label: 'HRV',
+								color: 'var(--chart-2)',
+								values: dailyPts.map((p) => p.hrv_ms),
+								tickFormat: (v) => String(Math.round(v)),
+								format: (v) => `${v.toFixed(1)} ms`
+							}
+						]}
 					/>
 				</Card.Content>
 			</Card.Root>
@@ -500,7 +663,16 @@
 				<Card.Content>
 					<LineChart
 						labels={dailyLabels}
-						series={[{ key: 'vo2', label: 'VO₂ max', color: 'var(--chart-3)', values: dailyPts.map((p) => p.vo2_max), format: (v) => v.toFixed(1) }]}
+						series={[
+							{
+								key: 'vo2',
+								label: 'VO₂ max',
+								color: 'var(--chart-3)',
+								values: dailyPts.map((p) => p.vo2_max),
+								tickFormat: (v) => v.toFixed(1),
+								format: (v) => v.toFixed(1)
+							}
+						]}
 					/>
 				</Card.Content>
 			</Card.Root>
@@ -526,39 +698,60 @@
 
 	{:else if data.tab === 'workouts'}
 		<Card.Root>
-			<Card.Header class="flex flex-wrap items-start justify-between gap-3 sm:flex-row">
-				<div class="space-y-1">
-					<Card.Title>All Workouts ({filteredWorkouts.length})</Card.Title>
-					<Card.Description>Deduplicated across sources when viewing "all"; click a workout to compare sensors</Card.Description>
-				</div>
-				<div class="inline-flex flex-wrap items-center gap-0.5 rounded-lg border border-border bg-muted p-0.5" role="group" aria-label="Filter by workout type">
-					{#each workoutTypes as t}
-						<button
-							type="button"
-							class="cursor-pointer rounded-md px-2.5 py-1 text-xs font-medium whitespace-nowrap transition-colors {workoutTypeFilter === t ? 'bg-background text-foreground shadow-xs' : 'text-muted-foreground hover:text-foreground'}"
-							onclick={() => (workoutTypeFilter = t)}
-						>{t}</button>
-					{/each}
-				</div>
+			<Card.Header>
+				<Card.Title>All Workouts ({sortedWorkouts.length})</Card.Title>
+				<Card.Description>Deduplicated across sources when viewing "all"; click a column to sort or a row for telemetry</Card.Description>
+				<Card.Action class="no-print">
+					<div class="inline-flex flex-wrap items-center gap-0.5 rounded-lg border border-border bg-muted p-0.5" role="group" aria-label="Filter by workout type">
+						{#each workoutTypes as t}
+							<button
+								type="button"
+								class="cursor-pointer rounded-md px-2.5 py-1 text-xs font-medium whitespace-nowrap transition-colors {workoutTypeFilter === t ? 'bg-background text-foreground shadow-xs' : 'text-muted-foreground hover:text-foreground'}"
+								onclick={() => {
+									workoutTypeFilter = t;
+									workoutPage = 0;
+								}}
+							>{t}</button>
+						{/each}
+					</div>
+				</Card.Action>
 			</Card.Header>
 			<Card.Content>
 				<Table.Root class="tabular-nums">
 					<Table.Header>
 						<Table.Row>
-							<Table.Head>Date</Table.Head>
-							<Table.Head>Type</Table.Head>
-							<Table.Head class="text-right">Distance</Table.Head>
-							<Table.Head class="text-right">Duration</Table.Head>
-							<Table.Head class="text-right">Pace</Table.Head>
-							<Table.Head class="text-right">Avg / Max HR</Table.Head>
-							<Table.Head class="text-right">Elev</Table.Head>
-							<Table.Head class="text-right">Cadence</Table.Head>
-							<Table.Head class="text-right">kcal</Table.Head>
+							<Table.Head>
+								<button type="button" class="cursor-pointer font-medium hover:text-foreground" onclick={() => toggleWorkoutSort('date')}>Date{workoutSortArrow('date')}</button>
+							</Table.Head>
+							<Table.Head>
+								<button type="button" class="cursor-pointer font-medium hover:text-foreground" onclick={() => toggleWorkoutSort('type')}>Type{workoutSortArrow('type')}</button>
+							</Table.Head>
+							<Table.Head class="text-right">
+								<button type="button" class="cursor-pointer font-medium hover:text-foreground" onclick={() => toggleWorkoutSort('distance_m')}>Distance{workoutSortArrow('distance_m')}</button>
+							</Table.Head>
+							<Table.Head class="text-right">
+								<button type="button" class="cursor-pointer font-medium hover:text-foreground" onclick={() => toggleWorkoutSort('duration_sec')}>Duration{workoutSortArrow('duration_sec')}</button>
+							</Table.Head>
+							<Table.Head class="text-right">
+								<button type="button" class="cursor-pointer font-medium hover:text-foreground" onclick={() => toggleWorkoutSort('avg_pace_sec_per_km')}>Pace{workoutSortArrow('avg_pace_sec_per_km')}</button>
+							</Table.Head>
+							<Table.Head class="text-right">
+								<button type="button" class="cursor-pointer font-medium hover:text-foreground" onclick={() => toggleWorkoutSort('avg_hr')}>Avg / Max HR{workoutSortArrow('avg_hr')}</button>
+							</Table.Head>
+							<Table.Head class="text-right">
+								<button type="button" class="cursor-pointer font-medium hover:text-foreground" onclick={() => toggleWorkoutSort('elevation_m')}>Elev{workoutSortArrow('elevation_m')}</button>
+							</Table.Head>
+							<Table.Head class="text-right">
+								<button type="button" class="cursor-pointer font-medium hover:text-foreground" onclick={() => toggleWorkoutSort('avg_cadence')}>Cadence{workoutSortArrow('avg_cadence')}</button>
+							</Table.Head>
+							<Table.Head class="text-right">
+								<button type="button" class="cursor-pointer font-medium hover:text-foreground" onclick={() => toggleWorkoutSort('calories_kcal')}>kcal{workoutSortArrow('calories_kcal')}</button>
+							</Table.Head>
 							<Table.Head>Source</Table.Head>
 						</Table.Row>
 					</Table.Header>
 					<Table.Body>
-						{#each filteredWorkouts as w}
+						{#each pagedWorkouts as w}
 							<Table.Row>
 								<Table.Cell>
 									<a href="/dash/workouts/{encodeURIComponent(w.id)}" class="font-medium text-foreground hover:underline">{w.date}</a>
@@ -582,6 +775,16 @@
 						{/each}
 					</Table.Body>
 				</Table.Root>
+
+				{#if sortedWorkouts.length > WORKOUT_PAGE_SIZE}
+					<div class="no-print flex flex-wrap items-center justify-between gap-2 pt-1 text-xs text-muted-foreground tabular-nums">
+						<span>Showing {workoutStartIdx}–{workoutEndIdx} of {sortedWorkouts.length}</span>
+						<div class="flex items-center gap-2">
+							<Button variant="outline" size="sm" disabled={workoutPage === 0} onclick={() => (workoutPage = Math.max(0, workoutPage - 1))}>Previous</Button>
+							<Button variant="outline" size="sm" disabled={workoutPage >= workoutTotalPages - 1} onclick={() => (workoutPage = Math.min(workoutTotalPages - 1, workoutPage + 1))}>Next</Button>
+						</div>
+					</div>
+				{/if}
 			</Card.Content>
 		</Card.Root>
 	{/if}

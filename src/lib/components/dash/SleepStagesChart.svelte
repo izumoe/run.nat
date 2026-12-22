@@ -1,4 +1,6 @@
 <script lang="ts">
+	import { topRoundedBarPath } from './chart-utils';
+
 	interface Night {
 		date: string;
 		duration_sec: number;
@@ -21,6 +23,7 @@
 		onSelect?: (date: string) => void;
 	} = $props();
 
+	const uid = $props.id();
 	let hoverIdx = $state<number | null>(null);
 
 	const ordered = $derived([...nights].sort((a, b) => a.date.localeCompare(b.date)));
@@ -59,6 +62,7 @@
 			const yRem = yDeep - remH;
 			const yLight = yRem - lightH;
 			const yAwake = yLight - awakeH;
+			const totalH = deepH + remH + lightH + awakeH;
 			return {
 				n,
 				i,
@@ -69,11 +73,13 @@
 				remH,
 				lightH,
 				awakeH,
-				totalH: deepH + remH + lightH + awakeH,
+				totalH,
 				yDeep,
 				yRem,
 				yLight,
 				yAwake,
+				clipId: `sc-${uid}-${i}`,
+				clipPathD: topRoundedBarPath(x, yAwake, barW, totalH, 3),
 				isSel: selectedDate === n.date
 			};
 		})
@@ -89,6 +95,16 @@
 {:else}
 	<div class="relative w-full min-w-0" onmouseleave={() => (hoverIdx = null)} role="group" aria-label="Sleep stages chart">
 		<svg viewBox="0 0 {W} {height}" class="block h-auto w-full overflow-visible">
+			<defs>
+				{#each bars as b}
+					{#if b.clipPathD}
+						<clipPath id={b.clipId}>
+							<path d={b.clipPathD} />
+						</clipPath>
+					{/if}
+				{/each}
+			</defs>
+
 			{#each guideLines as g}
 				<line
 					x1={padL}
@@ -118,14 +134,14 @@
 					aria-label="Sleep {b.n.date}: {fmtH(b.n.duration_sec)}"
 				>
 					<rect x={b.slotX} y={padT} width={step} height={plotH} fill="transparent" />
-					<g opacity={hoverIdx !== null && hoverIdx !== b.i ? 0.35 : 1}>
+					<g clip-path={b.clipPathD ? `url(#${b.clipId})` : undefined} opacity={hoverIdx !== null && hoverIdx !== b.i ? 0.35 : 1}>
 						<rect x={b.x} y={b.yDeep} width={barW} height={b.deepH} fill="var(--sleep-deep)" />
 						<rect x={b.x} y={b.yRem} width={barW} height={b.remH} fill="var(--sleep-rem)" />
 						<rect x={b.x} y={b.yLight} width={barW} height={b.lightH} fill="var(--sleep-light)" />
-						<rect x={b.x} y={b.yAwake} width={barW} height={b.awakeH} rx="2" fill="var(--sleep-awake)" />
+						<rect x={b.x} y={b.yAwake} width={barW} height={b.awakeH} fill="var(--sleep-awake)" />
 					</g>
-					{#if b.isSel}
-						<rect x={b.x - 1.5} y={b.yAwake - 1.5} width={barW + 3} height={b.totalH + 3} rx="3" fill="none" stroke="var(--foreground)" stroke-width="1.5" />
+					{#if b.isSel && b.clipPathD}
+						<path d={topRoundedBarPath(b.x - 1.5, b.yAwake - 1.5, barW + 3, b.totalH + 3, 4)} fill="none" stroke="var(--foreground)" stroke-width="1.5" />
 					{/if}
 					{#if b.i % labelEvery === 0 || b.i === ordered.length - 1}
 						<text x={b.cx} y={height - 8} text-anchor="middle" font-size="11" fill="var(--muted-foreground)">

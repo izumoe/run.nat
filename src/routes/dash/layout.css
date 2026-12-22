@@ -128,3 +128,18 @@
 		@apply bg-background text-foreground;
 	}
 }
+
+@media print {
+	header,
+	.no-print {
+		display: none !important;
+	}
+	body,
+	main {
+		background: white !important;
+	}
+	[data-slot="card"] {
+		break-inside: avoid;
+		box-shadow: none !important;
+	}
+}
