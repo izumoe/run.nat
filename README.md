@@ -1,4 +1,4 @@
-# run.nat (`run.nat.vg`)
+# run.nat
 
 Minimal, zero-JS, SSR-first **Fitbit / Google Health API v4 + Apple Health** stats server inspired by `goeo.run` — built with **SvelteKit 3 + Svelte 5 + plain SQL**.
 
