@@ -37,6 +37,7 @@ export const variables = defineEnvVars({
 	ADMIN_PASSWORD: { schema: optionalString },
 	CRON_SECRET: { schema: optionalString },
 	INGEST_SECRET: { schema: optionalString },
+	API_SECRET: { schema: optionalString },
 	GOOGLE_CLIENT_ID: { schema: optionalString },
 	GOOGLE_CLIENT_SECRET: { schema: optionalString },
 	GOOGLE_REDIRECT_URI: { schema: optionalString },

@@ -33,8 +33,9 @@
 		<pre class="stats">google health   {data.conn.connected ? `connected (${data.conn.healthUserId ?? 'me'})` : 'not connected'}
 oauth env       {data.oauthReady ? 'ok' : 'missing GOOGLE_CLIENT_ID / SECRET'}
 ingest api      {data.ingestReady ? 'ok (POST /api/ingest)' : 'missing INGEST_SECRET'}
+private api     {data.apiReady ? 'ok (GET /api/v1/*)' : 'cookie only (set API_SECRET for bearer)'}
 redirect uri    {data.redirectUri}
-database        {data.dbKind} ({data.days} days, {data.workouts} workouts)
+database        {data.dbKind} ({data.days}d, {data.workouts}w, {data.vitalsCount} vitals, {data.sleepCount} sleep)
 sources         {data.sources.length ? data.sources.map((s) => `${s.source}:${s.days}d/${s.workouts}w`).join('  ') : 'none'}
 last sync       {data.lastSync ? data.lastSync.slice(0, 19).replace('T', ' ') : 'never'}
 last ingest     {data.lastIngest ? data.lastIngest.slice(0, 19).replace('T', ' ') : 'never'}</pre>
@@ -80,6 +81,13 @@ last ingest     {data.lastIngest ? data.lastIngest.slice(0, 19).replace('T', ' '
 	{/if}
 
 	<nav class="bar">
-		<a href="/">← stats</a>
+		<span class="grp">
+			<a href="/">← stats</a>
+		</span>
+		{#if data.authed}
+			<span class="grp">
+				<a href="/dash">dash →</a>
+			</span>
+		{/if}
 	</nav>
 </main>

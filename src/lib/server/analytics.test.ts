@@ -1,0 +1,300 @@
+import { createClient } from '@libsql/client';
+import { describe, expect, it } from 'vitest';
+import {
+	getAnalyticsSummary,
+	getDailyAnalyticsSeries,
+	getSleepAnalytics,
+	getWorkoutByIdAnalytics,
+	getWorkoutsAnalytics
+} from './analytics';
+import { isPrivateApiAuthorized, privateJson } from './auth';
+import { applySchema } from './db/schema';
+import type { DbClient, SqlArg } from './db/types';
+import type { RuntimeConfig } from './env-runtime';
+import { fetchDailyVitals, fetchExercisesWithDetails, fetchSleepSessions } from './health';
+import { applyIngest, parseIngestPayload } from './ingest';
+
+function makeMemoryDb(): DbClient {
+	const client = createClient({ url: ':memory:' });
+	return {
+		kind: 'sqlite-file',
+		async query<T = Record<string, unknown>>(sql: string, args: SqlArg[] = []): Promise<T[]> {
+			const res = await client.execute({ sql, args });
+			return res.rows as unknown as T[];
+		},
+		async execute(sql: string, args: SqlArg[] = []): Promise<void> {
+			await client.execute({ sql, args });
+		}
+	};
+}
+
+function makeFakeCookies(map: Record<string, string> = {}) {
+	return {
+		get: (name: string) => map[name],
+		getAll: () => [],
+		set: () => {},
+		delete: () => {},
+		serialize: () => ''
+	} as unknown as Parameters<typeof isPrivateApiAuthorized>[1];
+}
+
+describe('granular health sync, ingest, analytics & private auth', () => {
+	it('deduplicates Google Health v4 duplicate stagesSummary entries and keeps hypnogram stages', async () => {
+		const mockFetch: typeof fetch = async () =>
+			new Response(
+				JSON.stringify({
+					reconciledDataPoints: [
+						{
+							dataPointName: 'users/1/dataTypes/sleep/dataPoints/slp-1',
+							sleep: {
+								interval: {
+									startTime: '2026-12-20T23:00:00Z',
+									endTime: '2026-12-21T07:00:00Z',
+									civilEndTime: { date: { year: 2026, month: 12, day: 21 } }
+								},
+								stages: [
+									{ type: 'LIGHT', startTime: '2026-12-20T23:00:00Z', endTime: '2026-12-21T02:00:00Z' },
+									{ type: 'DEEP', startTime: '2026-12-21T02:00:00Z', endTime: '2026-12-21T03:30:00Z' },
+									{ type: 'REM', startTime: '2026-12-21T03:30:00Z', endTime: '2026-12-21T05:30:00Z' },
+									{ type: 'AWAKE', startTime: '2026-12-21T05:30:00Z', endTime: '2026-12-21T06:00:00Z' },
+									{ type: 'LIGHT', startTime: '2026-12-21T06:00:00Z', endTime: '2026-12-21T07:00:00Z' }
+								],
+								summary: {
+									minutesAsleep: 450,
+									minutesAwake: 30,
+									minutesInSleepPeriod: 480,
+									// Intentional duplicate entries bug from :reconcile
+									stagesSummary: [
+										{ type: 'DEEP', minutes: 90 },
+										{ type: 'DEEP', minutes: 90 },
+										{ type: 'REM', minutes: 120 },
+										{ type: 'REM', minutes: 120 },
+										{ type: 'LIGHT', minutes: 240 },
+										{ type: 'LIGHT', minutes: 240 },
+										{ type: 'AWAKE', minutes: 30 },
+										{ type: 'AWAKE', minutes: 30 }
+									]
+								}
+							}
+						}
+					]
+				}),
+				{ status: 200 }
+			);
+
+		const sessions = await fetchSleepSessions('tok', '2026-12-20', '2026-12-21', undefined, { fetchFn: mockFetch });
+		expect(sessions).toHaveLength(1);
+		expect(sessions[0]).toMatchObject({
+			id: 'slp-1',
+			source: 'fitbit',
+			date: '2026-12-21',
+			duration_sec: 450 * 60,
+			in_bed_sec: 480 * 60,
+			deep_sec: 90 * 60,
+			rem_sec: 120 * 60,
+			light_sec: 240 * 60,
+			awake_sec: 30 * 60,
+			efficiency_pct: 94
+		});
+		expect(JSON.parse(sessions[0].stages_json!)).toHaveLength(5);
+	});
+
+	it('parses Google Health v4 daily vitals and exercise details with splits', async () => {
+		const vitalsFetch: typeof fetch = async (input) => {
+			const url = String(input);
+			if (url.includes('daily-resting-heart-rate')) {
+				return new Response(JSON.stringify({ reconciledDataPoints: [{ dailyRestingHeartRate: { date: { year: 2026, month: 12, day: 21 }, beatsPerMinute: 54 } }] }));
+			}
+			if (url.includes('daily-heart-rate-variability')) {
+				return new Response(JSON.stringify({ reconciledDataPoints: [{ dailyHeartRateVariability: { date: { year: 2026, month: 12, day: 21 }, averageHeartRateVariabilityMilliseconds: 64.2 } }] }));
+			}
+			if (url.includes('active-energy-burned')) {
+				return new Response(JSON.stringify({ rollupDataPoints: [{ range: { start: { date: { year: 2026, month: 12, day: 21 } } }, activeEnergyBurned: { kilocaloriesSum: 640 } }] }));
+			}
+			return new Response(JSON.stringify({}));
+		};
+
+		const vitals = await fetchDailyVitals('tok', '2026-12-21', '2026-12-21', undefined, { fetchFn: vitalsFetch });
+		expect(vitals.rows).toHaveLength(1);
+		expect(vitals.rows[0]).toMatchObject({ date: '2026-12-21', resting_hr: 54, hrv_ms: 64.2, active_kcal: 640 });
+
+		const exFetch: typeof fetch = async () =>
+			new Response(
+				JSON.stringify({
+					reconciledDataPoints: [
+						{
+							dataPointName: 'users/1/dataTypes/exercise/dataPoints/run-7',
+							exercise: {
+								exerciseType: 'RUNNING',
+								activeDuration: '1500s',
+								interval: { startTime: '2026-12-21T07:00:00Z', endTime: '2026-12-21T07:28:00Z' },
+								metricsSummary: {
+									caloriesKcal: 420,
+									distanceMillimeters: '5000000',
+									elevationGainMillimeters: '42000',
+									averageHeartRateBeatsPerMinute: 158,
+									activeZoneMinutes: 29,
+									mobilityMetrics: { avgCadenceStepsPerMinute: 174, avgStrideLengthMillimeters: 1150 }
+								},
+								splitSummaries: [
+									{
+										activeDuration: '300s',
+										metricsSummary: { distanceMillimeters: '1000000', averageHeartRateBeatsPerMinute: 151 }
+									}
+								]
+							}
+						}
+					]
+				})
+			);
+		const ex = await fetchExercisesWithDetails('tok', '2026-12-21', '2026-12-21', undefined, { fetchFn: exFetch });
+		expect(ex[0].workout.duration_sec).toBe(1500);
+		expect(ex[0].detail).toMatchObject({ calories_kcal: 420, elevation_m: 42, avg_cadence: 174, avg_stride_m: 1.15 });
+		expect(JSON.parse(ex[0].detail!.splits_json!)).toHaveLength(1);
+	});
+
+	it('ingests granular vitals, sleep, workout details, and aggregates analytics across sources with siblings', async () => {
+		const db = makeMemoryDb();
+		await applySchema(db);
+
+		const res1 = await applyIngest(
+			db,
+			parseIngestPayload({
+				source: 'apple',
+				day: { date: '2026-12-21', steps: 10500, distance_km: 8.2, resting_hr: 55, hrv_ms: 68.5, active_kcal: 580 },
+				sleep: {
+					start_time: '2026-12-20T23:10:00Z',
+					end_time: '2026-12-21T07:10:00Z',
+					deep_min: 80,
+					rem_min: 110,
+					light_min: 260,
+					awake_min: 30
+				},
+				workout: {
+					id: 'w-apple-1',
+					type: 'run',
+					start_time: '2026-12-21T08:00:00Z',
+					duration_sec: 1800,
+					distance_km: 6,
+					avg_hr: 157,
+					max_hr: 174,
+					calories_kcal: 460,
+					elevation_m: 55,
+					avg_cadence: 176,
+					hr_zones: { z1_sec: 120, z2_sec: 480, z3_sec: 720, z4_sec: 420, z5_sec: 60 },
+					splits: [{ index: 1, distance_m: 1000, duration_sec: 298, avg_hr: 149, elevation_m: 10 }],
+					samples: [{ t: 0, hr: 132, pace_sec_per_km: 315, elev_m: 20, cadence: 170 }]
+				}
+			})
+		);
+		expect(res1).toMatchObject({ source: 'apple', daysIngested: 1, workoutsIngested: 1, vitalsIngested: 1, sleepIngested: 1 });
+
+		// Overlapping Fitbit workout + partial HAE vitals
+		await applyIngest(
+			db,
+			parseIngestPayload({
+				source: 'fitbit',
+				workout: {
+					id: 'w-fb-1',
+					type: 'run',
+					start_time: '2026-12-21T08:02:00Z',
+					duration_sec: 1810,
+					distance_m: 5980,
+					avg_hr: 155,
+					active_zone_minutes: 31
+				}
+			})
+		);
+		await applyIngest(
+			db,
+			parseIngestPayload(
+				{
+					data: {
+						metrics: [
+							{ name: 'resting_heart_rate', units: 'bpm', data: [{ date: '2026-12-21 06:00:00 +0000', qty: 53 }] },
+							{
+								name: 'sleep_analysis',
+								units: 'hr',
+								data: [
+									{
+										sleepStart: '2026-12-19 23:00:00 +0000',
+										sleepEnd: '2026-12-20 06:30:00 +0000',
+										deep: 1.4,
+										rem: 1.8,
+										core: 3.8,
+										awake: 0.5
+									}
+								]
+							}
+						]
+					}
+				},
+				'fitbit'
+			)
+		);
+
+		const opts = { range: '30d' as const, source: 'all', unit: 'km' as const };
+		const summary = await getAnalyticsSummary(db, opts);
+		expect(summary.availableSources).toEqual(['apple', 'fitbit']);
+		expect(summary.totals.runs).toBe(1); // deduplicated across apple + fitbit
+		expect(summary.vitals.range_avg_rhr).toBe(54); // avg(55, 53)
+		expect(summary.sleep.nights).toBe(2);
+
+		const daily = await getDailyAnalyticsSeries(db, opts);
+		expect(daily.points.find((p) => p.date === '2026-12-21')).toMatchObject({
+			steps: 10500,
+			resting_hr: 54,
+			hrv_ms: 68.5,
+			sleep_efficiency_pct: 94
+		});
+
+		const sleep = await getSleepAnalytics(db, opts);
+		expect(sleep.sessions[0].date).toBe('2026-12-21');
+
+		const list = await getWorkoutsAnalytics(db, opts);
+		expect(list.total).toBe(1);
+		expect(list.workouts[0]).toMatchObject({ calories_kcal: 460, avg_cadence: 176, has_details: true, sources: ['apple', 'fitbit'] });
+
+		const detail = await getWorkoutByIdAnalytics(db, 'apple:w-apple-1');
+		expect(detail?.details.hr_zones?.z3_sec).toBe(720);
+		expect(detail?.details.splits).toHaveLength(1);
+		expect(detail?.siblings).toHaveLength(1);
+		expect(detail?.siblings[0].source).toBe('fitbit');
+	});
+
+	it('protects private API endpoints and emits no-store / noindex headers', async () => {
+		const config = {
+			appSecret: 'test-secret-32-bytes-long-123456',
+			apiSecret: 'api-read-token',
+			ingestSecret: 'ingest-token'
+		} as unknown as RuntimeConfig;
+
+		const emptyCookies = makeFakeCookies();
+		expect(await isPrivateApiAuthorized(new Request('https://run.nat.vg/api/v1/summary'), emptyCookies, config)).toBe(false);
+		expect(
+			await isPrivateApiAuthorized(
+				new Request('https://run.nat.vg/api/v1/summary', { headers: { authorization: 'Bearer wrong' } }),
+				emptyCookies,
+				config
+			)
+		).toBe(false);
+		expect(
+			await isPrivateApiAuthorized(
+				new Request('https://run.nat.vg/api/v1/summary', { headers: { authorization: 'Bearer api-read-token' } }),
+				emptyCookies,
+				config
+			)
+		).toBe(true);
+		expect(
+			await isPrivateApiAuthorized(
+				new Request('https://run.nat.vg/api/v1/summary', { headers: { 'x-api-key': 'ingest-token' } }),
+				emptyCookies,
+				config
+			)
+		).toBe(true);
+
+		const res = privateJson({ ok: true });
+		expect(res.headers.get('cache-control')).toBe('private, no-store');
+		expect(res.headers.get('x-robots-tag')).toBe('noindex, nofollow');
+	});
+});

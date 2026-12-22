@@ -21,15 +21,36 @@ function getWeekdayUtc(dateIso: string): number {
 }
 
 export async function clearHealthData(db: DbClient): Promise<void> {
+	await db.execute('DELETE FROM workout_details');
+	await db.execute('DELETE FROM sleep_sessions');
+	await db.execute('DELETE FROM daily_vitals');
 	await db.execute('DELETE FROM workouts');
 	await db.execute('DELETE FROM daily_activity');
 	await db.execute("DELETE FROM kv WHERE key IN ('last_sync_at', 'last_ingest_at', 'demo_mode')");
 }
 
+interface SeededWorkoutMeta {
+	id: string;
+	type: string;
+	date: string;
+	startIso: string;
+	durationSec: number;
+	distanceM: number;
+	avgHr: number;
+	avgPace: number | null;
+}
+
 export async function seedDemoData(
 	db: DbClient,
 	options: { endDate?: string; days?: number } = {}
-): Promise<{ dailyRows: number; workoutRows: number; startDate: string; endDate: string }> {
+): Promise<{
+	dailyRows: number;
+	workoutRows: number;
+	vitalsRows: number;
+	sleepRows: number;
+	startDate: string;
+	endDate: string;
+}> {
 	const days = options.days ?? 365;
 	const endDate = options.endDate ?? new Date().toISOString().slice(0, 10);
 	const startDate = addDaysUtc(endDate, -(days - 1));
@@ -39,6 +60,8 @@ export async function seedDemoData(
 
 	let dailyRows = 0;
 	let workoutRows = 0;
+	const seededWorkouts: SeededWorkoutMeta[] = [];
+	const stepsByDate = new Map<string, number>();
 
 	for (let i = 0; i < days; i++) {
 		const date = addDaysUtc(startDate, i);
@@ -75,13 +98,16 @@ export async function seedDemoData(
 			const avgHr = Math.round(isTempo ? 162 + rng() * 14 : isLong ? 148 + rng() * 12 : 144 + rng() * 16);
 			const azm = Math.round((durSec / 60) * (isTempo ? 1.45 : 1.15));
 			const startIso = `${date}T${isWeekend ? '08' : '06'}:${String(Math.floor(rng() * 59)).padStart(2, '0')}:00Z`;
+			const avgPace = Math.round(durSec / distKm);
+			const id = `demo-run-${date}`;
 
 			await db.execute(
 				`INSERT INTO workouts (id, source, type, date, start_time, duration_sec, distance_m, avg_hr, active_zone_minutes, avg_pace_sec_per_km, synced_at)
 				 VALUES (?, 'fitbit', 'run', ?, ?, ?, ?, ?, ?, ?, ?)
 				 ON CONFLICT(id) DO UPDATE SET source='fitbit', type='run', date=excluded.date, start_time=excluded.start_time, duration_sec=excluded.duration_sec, distance_m=excluded.distance_m, avg_hr=excluded.avg_hr, active_zone_minutes=excluded.active_zone_minutes, avg_pace_sec_per_km=excluded.avg_pace_sec_per_km, synced_at=excluded.synced_at`,
-				[`demo-run-${date}`, date, startIso, durSec, distM, avgHr, azm, Math.round(durSec / distKm), nowIso]
+				[id, date, startIso, durSec, distM, avgHr, azm, avgPace, nowIso]
 			);
+			seededWorkouts.push({ id, type: 'run', date, startIso, durationSec: durSec, distanceM: distM, avgHr, avgPace });
 			workoutRows++;
 			wSteps = Math.round(distKm * (1290 + rng() * 110));
 			wDist = distM;
@@ -95,13 +121,17 @@ export async function seedDemoData(
 			const distM = Math.round(distKm * 1000);
 			const avgHr = Math.round(isHike ? 122 + rng() * 14 : 104 + rng() * 12);
 			const azm = Math.round((durSec / 60) * (isHike ? 0.65 : 0.35));
+			const startIso = `${date}T12:15:00Z`;
+			const avgPace = Math.round(durSec / distKm);
+			const id = `demo-${type}-${date}`;
 
 			await db.execute(
 				`INSERT INTO workouts (id, source, type, date, start_time, duration_sec, distance_m, avg_hr, active_zone_minutes, avg_pace_sec_per_km, synced_at)
 				 VALUES (?, 'fitbit', ?, ?, ?, ?, ?, ?, ?, ?, ?)
 				 ON CONFLICT(id) DO UPDATE SET source='fitbit', type=excluded.type, date=excluded.date, start_time=excluded.start_time, duration_sec=excluded.duration_sec, distance_m=excluded.distance_m, avg_hr=excluded.avg_hr, active_zone_minutes=excluded.active_zone_minutes, avg_pace_sec_per_km=excluded.avg_pace_sec_per_km, synced_at=excluded.synced_at`,
-				[`demo-${type}-${date}`, type, date, `${date}T12:15:00Z`, durSec, distM, avgHr, azm, Math.round(durSec / distKm), nowIso]
+				[id, type, date, startIso, durSec, distM, avgHr, azm, avgPace, nowIso]
 			);
+			seededWorkouts.push({ id, type, date, startIso, durationSec: durSec, distanceM: distM, avgHr, avgPace });
 			workoutRows++;
 			wSteps = Math.round(distKm * 1360);
 			wDist = distM;
@@ -113,13 +143,17 @@ export async function seedDemoData(
 			const distM = isRide ? Math.round((14 + rng() * 24) * 1000) : 0;
 			const avgHr = Math.round(isRide ? 138 + rng() * 16 : 118 + rng() * 14);
 			const azm = Math.round((durSec / 60) * (isRide ? 0.95 : 0.6));
+			const startIso = `${date}T18:00:00Z`;
+			const avgPace = distM > 0 ? Math.round(durSec / (distM / 1000)) : null;
+			const id = `demo-${type}-${date}`;
 
 			await db.execute(
 				`INSERT INTO workouts (id, source, type, date, start_time, duration_sec, distance_m, avg_hr, active_zone_minutes, avg_pace_sec_per_km, synced_at)
 				 VALUES (?, 'fitbit', ?, ?, ?, ?, ?, ?, ?, ?, ?)
 				 ON CONFLICT(id) DO UPDATE SET source='fitbit', type=excluded.type, date=excluded.date, start_time=excluded.start_time, duration_sec=excluded.duration_sec, distance_m=excluded.distance_m, avg_hr=excluded.avg_hr, active_zone_minutes=excluded.active_zone_minutes, avg_pace_sec_per_km=excluded.avg_pace_sec_per_km, synced_at=excluded.synced_at`,
-				[`demo-${type}-${date}`, type, date, `${date}T18:00:00Z`, durSec, distM, avgHr, azm, distM > 0 ? Math.round(durSec / (distM / 1000)) : null, nowIso]
+				[id, type, date, startIso, durSec, distM, avgHr, azm, avgPace, nowIso]
 			);
+			seededWorkouts.push({ id, type, date, startIso, durationSec: durSec, distanceM: distM, avgHr, avgPace });
 			workoutRows++;
 			wDist = distM;
 			wAzm = azm;
@@ -137,7 +171,214 @@ export async function seedDemoData(
 			 ON CONFLICT(source, date) DO UPDATE SET steps=excluded.steps, distance_m=excluded.distance_m, floors=excluded.floors, active_zone_minutes=excluded.active_zone_minutes, worn=1, synced_at=excluded.synced_at`,
 			[date, steps, distM, floors, azm, nowIso]
 		);
+		stepsByDate.set(date, steps);
 		dailyRows++;
+	}
+
+	// Second deterministic PRNG so public daily_activity/workouts remain byte-identical
+	const rng2 = createRng(20261222);
+	let vitalsRows = 0;
+	let sleepRows = 0;
+
+	for (let i = 0; i < days; i++) {
+		const date = addDaysUtc(startDate, i);
+		const offset = days - 1 - i;
+		if (unwornOffsets.has(offset)) continue;
+
+		const dow = getWeekdayUtc(date);
+		const isWeekend = dow === 0 || dow === 6;
+		const progress = i / Math.max(1, days - 1);
+		const dailySteps = stepsByDate.get(date) ?? 7500;
+		const loadFactor = Math.min(1.4, dailySteps / 14000);
+
+		// Vitals trend slowly fitter over the year
+		const restingHr = Math.round(57 - progress * 4 + (rng2() - 0.5) * 5 + loadFactor * 1.8);
+		const hrvMs = Math.round((56 + progress * 12 + (rng2() - 0.45) * 18 - loadFactor * 6) * 10) / 10;
+		const spo2Pct = Math.round((96.4 + rng2() * 2.1) * 10) / 10;
+		const vo2Max = Math.round((47.5 + progress * 3.8 + Math.sin(i / 28) * 0.6 + (rng2() - 0.5) * 0.4) * 10) / 10;
+		const respiratoryRate = Math.round((13.4 + (rng2() - 0.5) * 1.8) * 10) / 10;
+		const activeKcal = Math.round(320 + dailySteps * 0.042 + rng2() * 140);
+		const totalKcal = Math.round(1680 + activeKcal + rng2() * 120);
+		const weightKg = Math.round((71.4 - progress * 1.9 + Math.sin(i / 18) * 0.5 + (rng2() - 0.5) * 0.4) * 100) / 100;
+
+		await db.execute(
+			`INSERT INTO daily_vitals (source, date, resting_hr, hrv_ms, spo2_pct, vo2_max, respiratory_rate, active_kcal, total_kcal, weight_kg, synced_at)
+			 VALUES ('fitbit', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			 ON CONFLICT(source, date) DO UPDATE SET resting_hr=excluded.resting_hr, hrv_ms=excluded.hrv_ms, spo2_pct=excluded.spo2_pct, vo2_max=excluded.vo2_max, respiratory_rate=excluded.respiratory_rate, active_kcal=excluded.active_kcal, total_kcal=excluded.total_kcal, weight_kg=excluded.weight_kg, synced_at=excluded.synced_at`,
+			[date, restingHr, hrvMs, spo2Pct, vo2Max, respiratoryRate, activeKcal, totalKcal, weightKg, nowIso]
+		);
+		vitalsRows++;
+
+		// Sleep session ending on `date`
+		const prevDate = addDaysUtc(date, -1);
+		const bedMin = Math.round((isWeekend ? 23 * 60 + 45 : 23 * 60 + 10) + (rng2() - 0.5) * 70);
+		const bedUtcDay = bedMin >= 24 * 60 ? date : prevDate;
+		const bedNorm = ((bedMin % (24 * 60)) + 24 * 60) % (24 * 60);
+		const sleepStartIso = `${bedUtcDay}T${String(Math.floor(bedNorm / 60)).padStart(2, '0')}:${String(bedNorm % 60).padStart(2, '0')}:00Z`;
+		const startMs = Date.parse(sleepStartIso);
+
+		const asleepMin = Math.round((isWeekend ? 470 : 432) + (rng2() - 0.5) * 95);
+		const awakeMin = Math.round(22 + rng2() * 34);
+		const deepPct = 0.16 + rng2() * 0.08;
+		const remPct = 0.21 + rng2() * 0.08;
+		const deepSec = Math.round(asleepMin * deepPct) * 60;
+		const remSec = Math.round(asleepMin * remPct) * 60;
+		const awakeSec = awakeMin * 60;
+		const lightSec = Math.max(60, asleepMin * 60 - deepSec - remSec);
+		const durationSec = deepSec + remSec + lightSec;
+		const inBedSec = durationSec + awakeSec;
+		const endMs = startMs + inBedSec * 1000;
+		const sleepEndIso = new Date(endMs).toISOString().replace('.000Z', 'Z');
+		const efficiencyPct = Math.round((durationSec / inBedSec) * 100);
+
+		// Build realistic hypnogram cycling through light -> deep -> light -> rem (~90m cycles)
+		const stages: Array<{ stage: 'awake' | 'rem' | 'light' | 'deep'; start_time: string; end_time: string; duration_sec: number }> = [];
+		const cycles = 5;
+		let cursorMs = startMs;
+		const remWeights = [0.1, 0.18, 0.22, 0.25, 0.25];
+		const deepWeights = [0.34, 0.28, 0.18, 0.12, 0.08];
+		const lightShare = Math.round(lightSec / cycles / 2);
+		const awakeChunk = Math.round(awakeSec / (cycles + 1));
+
+		const pushStage = (stage: 'awake' | 'rem' | 'light' | 'deep', sec: number) => {
+			if (sec <= 0) return;
+			const st = new Date(cursorMs).toISOString().replace('.000Z', 'Z');
+			cursorMs += sec * 1000;
+			const en = new Date(cursorMs).toISOString().replace('.000Z', 'Z');
+			stages.push({ stage, start_time: st, end_time: en, duration_sec: sec });
+		};
+
+		pushStage('awake', Math.max(120, Math.round(awakeChunk * 0.8)));
+		for (let c = 0; c < cycles; c++) {
+			pushStage('light', lightShare);
+			pushStage('deep', Math.round(deepSec * deepWeights[c]));
+			pushStage('light', lightShare);
+			pushStage('rem', Math.round(remSec * remWeights[c]));
+			if (c < cycles - 1) {
+				pushStage('awake', awakeChunk);
+			}
+		}
+		const remaining = Math.round((endMs - cursorMs) / 1000);
+		if (remaining > 0) pushStage('awake', remaining);
+
+		await db.execute(
+			`INSERT INTO sleep_sessions (id, source, date, start_time, end_time, duration_sec, in_bed_sec, deep_sec, rem_sec, light_sec, awake_sec, efficiency_pct, stages_json, synced_at)
+			 VALUES (?, 'fitbit', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			 ON CONFLICT(id) DO UPDATE SET source='fitbit', date=excluded.date, start_time=excluded.start_time, end_time=excluded.end_time, duration_sec=excluded.duration_sec, in_bed_sec=excluded.in_bed_sec, deep_sec=excluded.deep_sec, rem_sec=excluded.rem_sec, light_sec=excluded.light_sec, awake_sec=excluded.awake_sec, efficiency_pct=excluded.efficiency_pct, stages_json=excluded.stages_json, synced_at=excluded.synced_at`,
+			[
+				`demo-sleep-${date}`,
+				date,
+				sleepStartIso,
+				sleepEndIso,
+				durationSec,
+				inBedSec,
+				deepSec,
+				remSec,
+				lightSec,
+				awakeSec,
+				efficiencyPct,
+				JSON.stringify(stages),
+				nowIso
+			]
+		);
+		sleepRows++;
+	}
+
+	// Seed granular details (zones, splits, 36-point samples) for each workout
+	for (const w of seededWorkouts) {
+		const isRun = w.type === 'run';
+		const isRide = w.type === 'ride';
+		const kcalRate = isRun ? 11.2 : isRide ? 9.6 : w.type === 'hike' ? 7.8 : w.type === 'lift' ? 6.4 : 4.5;
+		const caloriesKcal = Math.round((w.durationSec / 60) * kcalRate * (0.92 + rng2() * 0.16));
+		const elevationM = w.distanceM > 0 ? Math.round((w.distanceM / 1000) * (w.type === 'hike' ? 42 : isRide ? 16 : 9) * (0.5 + rng2())) : 0;
+		const avgCadence = isRun ? Math.round(168 + rng2() * 14) : w.type === 'walk' || w.type === 'hike' ? Math.round(108 + rng2() * 14) : null;
+		const avgStrideM = avgCadence && w.distanceM > 0 ? Math.round((w.distanceM / ((w.durationSec / 60) * avgCadence)) * 100) / 100 : null;
+		const maxHr = Math.min(198, Math.round(w.avgHr + 11 + rng2() * 12));
+
+		const zShares = isRun
+			? w.avgHr >= 160
+				? [0.05, 0.15, 0.28, 0.38, 0.14]
+				: [0.08, 0.34, 0.42, 0.14, 0.02]
+			: isRide
+				? [0.14, 0.38, 0.32, 0.13, 0.03]
+				: [0.42, 0.38, 0.16, 0.04, 0.0];
+		const hrZones = {
+			z1_sec: Math.round(w.durationSec * zShares[0]),
+			z2_sec: Math.round(w.durationSec * zShares[1]),
+			z3_sec: Math.round(w.durationSec * zShares[2]),
+			z4_sec: Math.round(w.durationSec * zShares[3]),
+			z5_sec: Math.round(w.durationSec * zShares[4])
+		};
+
+		const splits: Array<{
+			index: number;
+			distance_m: number;
+			duration_sec: number;
+			avg_pace_sec_per_km: number | null;
+			avg_hr: number | null;
+			elevation_m: number | null;
+		}> = [];
+		if (w.distanceM >= 1000 && w.avgPace) {
+			const fullKms = Math.floor(w.distanceM / 1000);
+			const splitCount = Math.min(fullKms, 25);
+			const baseElev = elevationM / Math.max(1, splitCount);
+			for (let s = 1; s <= splitCount; s++) {
+				const drift = (s / splitCount - 0.5) * 14;
+				const pace = Math.round(w.avgPace + (rng2() - 0.5) * 22 + (isRun ? -drift * 0.4 : 0));
+				const hr = Math.round(w.avgHr - 7 + (s / splitCount) * 12 + (rng2() - 0.5) * 5);
+				splits.push({
+					index: s,
+					distance_m: 1000,
+					duration_sec: pace,
+					avg_pace_sec_per_km: pace,
+					avg_hr: Math.min(maxHr, hr),
+					elevation_m: Math.round(baseElev * (0.4 + rng2() * 1.2))
+				});
+			}
+		}
+
+		const sampleCount = 36;
+		const samples: Array<{
+			t: number;
+			hr: number | null;
+			pace_sec_per_km: number | null;
+			elev_m: number | null;
+			cadence: number | null;
+		}> = [];
+		let elevCursor = 18 + rng2() * 40;
+		for (let k = 0; k < sampleCount; k++) {
+			const frac = k / (sampleCount - 1);
+			const t = Math.round(frac * w.durationSec);
+			const warmup = Math.min(1, frac * 5);
+			const hr = Math.min(
+				maxHr,
+				Math.round(w.avgHr - 22 * (1 - warmup) + Math.sin(frac * Math.PI * 3) * 5 + (rng2() - 0.5) * 6 + frac * 7)
+			);
+			const pace = w.avgPace
+				? Math.round(w.avgPace * (1 + (1 - warmup) * 0.08 + Math.sin(frac * Math.PI * 4) * 0.04 + (rng2() - 0.5) * 0.05))
+				: null;
+			elevCursor = Math.max(2, elevCursor + (Math.sin(frac * Math.PI * 2.5) * 2.6 + (rng2() - 0.45) * 1.8));
+			const cadence = avgCadence ? Math.round(avgCadence + (rng2() - 0.5) * 8) : null;
+			samples.push({ t, hr, pace_sec_per_km: pace, elev_m: Math.round(elevCursor * 10) / 10, cadence });
+		}
+
+		await db.execute(
+			`INSERT INTO workout_details (workout_id, calories_kcal, elevation_m, avg_cadence, avg_stride_m, max_hr, hr_zones_json, splits_json, samples_json, synced_at)
+			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			 ON CONFLICT(workout_id) DO UPDATE SET calories_kcal=excluded.calories_kcal, elevation_m=excluded.elevation_m, avg_cadence=excluded.avg_cadence, avg_stride_m=excluded.avg_stride_m, max_hr=excluded.max_hr, hr_zones_json=excluded.hr_zones_json, splits_json=excluded.splits_json, samples_json=excluded.samples_json, synced_at=excluded.synced_at`,
+			[
+				w.id,
+				caloriesKcal,
+				elevationM,
+				avgCadence,
+				avgStrideM,
+				maxHr,
+				JSON.stringify(hrZones),
+				splits.length ? JSON.stringify(splits) : null,
+				JSON.stringify(samples),
+				nowIso
+			]
+		);
 	}
 
 	await db.execute(
@@ -149,5 +390,5 @@ export async function seedDemoData(
 		[nowIso]
 	);
 
-	return { dailyRows, workoutRows, startDate, endDate };
+	return { dailyRows, workoutRows, vitalsRows, sleepRows, startDate, endDate };
 }

@@ -1,5 +1,5 @@
-import type { Cookies } from '@sveltejs/kit';
-import { signSessionToken, verifySessionToken } from './crypto';
+import { json, type Cookies } from '@sveltejs/kit';
+import { constantTimeEqual, signSessionToken, verifySessionToken } from './crypto';
 import type { RuntimeConfig } from './env-runtime';
 
 export const ADMIN_COOKIE_NAME = 'run_nat_admin';
@@ -10,6 +10,33 @@ export async function isRequestAdmin(cookies: Cookies, config: RuntimeConfig): P
 	const token = cookies.get(ADMIN_COOKIE_NAME);
 	const payload = await verifySessionToken(token, config.appSecret);
 	return payload?.sub === 'admin';
+}
+
+export async function isPrivateApiAuthorized(
+	request: Request,
+	cookies: Cookies,
+	config: RuntimeConfig
+): Promise<boolean> {
+	if (await isRequestAdmin(cookies, config)) return true;
+
+	const authHeader = request.headers.get('authorization') ?? '';
+	const apiKeyHeader = request.headers.get('x-api-key') ?? '';
+	const secrets = [config.apiSecret, config.ingestSecret].filter((s): s is string => Boolean(s));
+	for (const secret of secrets) {
+		if (authHeader.length > 0 && constantTimeEqual(authHeader, `Bearer ${secret}`)) return true;
+		if (apiKeyHeader.length > 0 && constantTimeEqual(apiKeyHeader, secret)) return true;
+	}
+	return false;
+}
+
+export function privateJson(data: unknown, status = 200): Response {
+	return json(data, {
+		status,
+		headers: {
+			'cache-control': 'private, no-store',
+			'x-robots-tag': 'noindex, nofollow'
+		}
+	});
 }
 
 export async function createAdminSession(

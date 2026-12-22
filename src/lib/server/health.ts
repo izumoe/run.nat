@@ -1,5 +1,14 @@
 import { decryptSecret, encryptSecret } from './crypto';
-import type { DbClient, WorkoutRow } from './db/types';
+import type {
+	DailyVitalsRow,
+	DbClient,
+	SleepSessionRow,
+	SleepStageInterval,
+	SleepStageType,
+	WorkoutDetailRow,
+	WorkoutRow,
+	WorkoutSplit
+} from './db/types';
 import type { RuntimeConfig } from './env-runtime';
 
 export const GOOGLE_AUTH_URL = 'https://accounts.google.com/o/oauth2/v2/auth';
@@ -8,10 +17,11 @@ export const GOOGLE_HEALTH_BASE = 'https://health.googleapis.com/v4';
 
 export const HEALTH_SCOPES = [
 	'https://www.googleapis.com/auth/googlehealth.activity_and_fitness.readonly',
-	'https://www.googleapis.com/auth/googlehealth.health_metrics_and_measurements.readonly'
+	'https://www.googleapis.com/auth/googlehealth.health_metrics_and_measurements.readonly',
+	'https://www.googleapis.com/auth/googlehealth.sleep.readonly'
 ] as const;
 
-export type RollupType = 'steps' | 'distance' | 'floors' | 'active-zone-minutes';
+export type RollupType = 'steps' | 'distance' | 'floors' | 'active-zone-minutes' | 'active-energy-burned' | 'total-calories';
 
 interface StoredTokens {
 	accessTokenEnc: string;
@@ -51,6 +61,8 @@ export interface SyncResult {
 	endDate: string;
 	daysSynced: number;
 	workoutsSynced: number;
+	vitalsSynced: number;
+	sleepSynced: number;
 	warnings: string[];
 }
 
@@ -334,6 +346,14 @@ function extractRollup(dataType: RollupType, point: Record<string, unknown>): { 
 				? { present: true, value: Math.round(num(o.totalMinutesSum ?? o.sum ?? o.countSum ?? o.minutesSum)) }
 				: { present: false, value: 0 };
 		}
+		case 'active-energy-burned': {
+			const o = pick(['activeEnergyBurned', 'active_energy_burned']);
+			return o ? { present: true, value: Math.round(num(o.kilocaloriesSum ?? o.kcalSum ?? o.sum)) } : { present: false, value: 0 };
+		}
+		case 'total-calories': {
+			const o = pick(['totalCalories', 'total_calories']);
+			return o ? { present: true, value: Math.round(num(o.kilocaloriesSum ?? o.kcalSum ?? o.sum)) } : { present: false, value: 0 };
+		}
 	}
 }
 
@@ -384,31 +404,62 @@ export async function fetchDailyRollup(
 	return out;
 }
 
+function parseProtoDurationSec(raw: unknown): number | null {
+	if (typeof raw === 'number') return Number.isFinite(raw) ? Math.max(0, Math.round(raw)) : null;
+	if (typeof raw === 'string') {
+		const m = raw.trim().match(/^(-?\d+(?:\.\d+)?)s$/);
+		if (m) return Math.max(0, Math.round(Number.parseFloat(m[1])));
+		const n = Number.parseFloat(raw);
+		if (Number.isFinite(n)) return Math.max(0, Math.round(n));
+	}
+	return null;
+}
+
+interface RawExerciseSplit {
+	startTime?: string;
+	endTime?: string;
+	activeDuration?: string | number;
+	metricsSummary?: {
+		distanceMillimeters?: number | string;
+		averageHeartRateBeatsPerMinute?: number | string;
+		averagePaceSecondsPerMeter?: number | string;
+		elevationGainMillimeters?: number | string;
+	};
+}
+
 interface RawExercisePoint {
 	name?: string;
 	dataPointName?: string;
 	exercise?: {
 		exerciseType?: string;
+		activeDuration?: string | number;
 		interval?: { startTime?: string; endTime?: string; civilStartTime?: unknown };
 		metricsSummary?: {
+			caloriesKcal?: number | string;
 			distanceMillimeters?: number | string;
 			averageHeartRateBeatsPerMinute?: number | string;
 			activeZoneMinutes?: number | string;
 			averagePaceSecondsPerMeter?: number | string;
+			elevationGainMillimeters?: number | string;
+			mobilityMetrics?: {
+				avgCadenceStepsPerMinute?: number | string;
+				avgStrideLengthMillimeters?: number | string;
+			};
 		};
+		splitSummaries?: RawExerciseSplit[];
 	};
 }
 
-export async function fetchExercises(
+export async function fetchExercisesWithDetails(
 	accessToken: string,
 	startDate: string,
 	endDate: string,
 	dataSourceFamily = 'users/me/dataSourceFamilies/all-sources',
 	opts: RequestOptions = {}
-): Promise<Omit<WorkoutRow, 'synced_at'>[]> {
+): Promise<Array<{ workout: Omit<WorkoutRow, 'synced_at'>; detail: Omit<WorkoutDetailRow, 'synced_at'> | null }>> {
 	const exclusiveEnd = addDaysIso(endDate, 1);
 	const filter = `exercise.interval.civil_start_time >= "${startDate}T00:00:00" AND exercise.interval.civil_start_time < "${exclusiveEnd}T00:00:00"`;
-	const out: Omit<WorkoutRow, 'synced_at'>[] = [];
+	const out: Array<{ workout: Omit<WorkoutRow, 'synced_at'>; detail: Omit<WorkoutDetailRow, 'synced_at'> | null }> = [];
 	let pageToken: string | undefined;
 
 	do {
@@ -429,7 +480,11 @@ export async function fetchExercises(
 
 			const startTime = ex.interval?.startTime ?? `${date}T00:00:00Z`;
 			const endTime = ex.interval?.endTime ?? startTime;
-			const durationSec = Math.max(0, Math.round((Date.parse(endTime) - Date.parse(startTime)) / 1000) || 0);
+			const activeDur = parseProtoDurationSec(ex.activeDuration);
+			const durationSec =
+				activeDur !== null && activeDur > 0
+					? activeDur
+					: Math.max(0, Math.round((Date.parse(endTime) - Date.parse(startTime)) / 1000) || 0);
 			const m = ex.metricsSummary ?? {};
 			const distanceM = Math.round(num(m.distanceMillimeters) / 10) / 100;
 			const pace =
@@ -444,7 +499,7 @@ export async function fetchExercises(
 				rawName.split('/').filter(Boolean).at(-1) ||
 				`ex-${ex.exerciseType ?? 'act'}-${startTime}`.replace(/[^a-zA-Z0-9_-]/g, '_');
 
-			out.push({
+			const workout: Omit<WorkoutRow, 'synced_at'> = {
 				id,
 				source: 'fitbit',
 				type: normalizeWorkoutType(ex.exerciseType ?? 'act'),
@@ -455,6 +510,378 @@ export async function fetchExercises(
 				avg_hr: m.averageHeartRateBeatsPerMinute ? Math.round(num(m.averageHeartRateBeatsPerMinute)) : null,
 				active_zone_minutes: Math.round(num(m.activeZoneMinutes)),
 				avg_pace_sec_per_km: pace
+			};
+
+			const caloriesKcal = m.caloriesKcal !== undefined ? Math.round(num(m.caloriesKcal)) : null;
+			const elevationM =
+				m.elevationGainMillimeters !== undefined ? Math.round((num(m.elevationGainMillimeters) / 1000) * 10) / 10 : null;
+			const avgCadence =
+				m.mobilityMetrics?.avgCadenceStepsPerMinute !== undefined
+					? Math.round(num(m.mobilityMetrics.avgCadenceStepsPerMinute))
+					: null;
+			const avgStrideM =
+				m.mobilityMetrics?.avgStrideLengthMillimeters !== undefined
+					? Math.round((num(m.mobilityMetrics.avgStrideLengthMillimeters) / 1000) * 100) / 100
+					: null;
+
+			const splits: WorkoutSplit[] = [];
+			if (Array.isArray(ex.splitSummaries)) {
+				for (let i = 0; i < ex.splitSummaries.length; i++) {
+					const s = ex.splitSummaries[i];
+					const sm = s.metricsSummary ?? {};
+					const spDist = Math.round(num(sm.distanceMillimeters) / 10) / 100;
+					const spDur =
+						parseProtoDurationSec(s.activeDuration) ??
+						(s.startTime && s.endTime ? Math.max(0, Math.round((Date.parse(s.endTime) - Date.parse(s.startTime)) / 1000)) : 0);
+					const spPace =
+						sm.averagePaceSecondsPerMeter !== undefined
+							? Math.round(num(sm.averagePaceSecondsPerMeter) * 1000)
+							: spDist >= 100 && spDur > 0
+								? Math.round(spDur / (spDist / 1000))
+								: null;
+					splits.push({
+						index: i + 1,
+						distance_m: spDist,
+						duration_sec: spDur,
+						avg_pace_sec_per_km: spPace,
+						avg_hr: sm.averageHeartRateBeatsPerMinute ? Math.round(num(sm.averageHeartRateBeatsPerMinute)) : null,
+						elevation_m:
+							sm.elevationGainMillimeters !== undefined ? Math.round((num(sm.elevationGainMillimeters) / 1000) * 10) / 10 : null
+					});
+				}
+			}
+
+			const hasDetail =
+				caloriesKcal !== null || elevationM !== null || avgCadence !== null || avgStrideM !== null || splits.length > 0;
+			const detail: Omit<WorkoutDetailRow, 'synced_at'> | null = hasDetail
+				? {
+						workout_id: id,
+						calories_kcal: caloriesKcal,
+						elevation_m: elevationM,
+						avg_cadence: avgCadence,
+						avg_stride_m: avgStrideM,
+						max_hr: null,
+						hr_zones_json: null,
+						splits_json: splits.length > 0 ? JSON.stringify(splits) : null,
+						samples_json: null
+					}
+				: null;
+
+			out.push({ workout, detail });
+		}
+		pageToken = resp.nextPageToken || undefined;
+	} while (pageToken);
+
+	return out;
+}
+
+export async function fetchExercises(
+	accessToken: string,
+	startDate: string,
+	endDate: string,
+	dataSourceFamily = 'users/me/dataSourceFamilies/all-sources',
+	opts: RequestOptions = {}
+): Promise<Omit<WorkoutRow, 'synced_at'>[]> {
+	const items = await fetchExercisesWithDetails(accessToken, startDate, endDate, dataSourceFamily, opts);
+	return items.map((x) => x.workout);
+}
+
+interface DailyVitalSpec {
+	dataType: string;
+	fieldKey: string;
+	filterField: string;
+	extract: (obj: Record<string, unknown>) => number | null;
+	assign: (row: Omit<DailyVitalsRow, 'synced_at'>, val: number) => void;
+}
+
+const DAILY_VITAL_SPECS: DailyVitalSpec[] = [
+	{
+		dataType: 'daily-resting-heart-rate',
+		fieldKey: 'dailyRestingHeartRate',
+		filterField: 'daily_resting_heart_rate.date',
+		extract: (o) => {
+			const v = num(o.beatsPerMinute ?? o.restingHeartRateBpm ?? o.bpm);
+			return v > 0 ? Math.round(v) : null;
+		},
+		assign: (r, v) => {
+			r.resting_hr = v;
+		}
+	},
+	{
+		dataType: 'daily-heart-rate-variability',
+		fieldKey: 'dailyHeartRateVariability',
+		filterField: 'daily_heart_rate_variability.date',
+		extract: (o) => {
+			const v = num(o.averageHeartRateVariabilityMilliseconds ?? o.rmssdMilliseconds ?? o.hrvMs);
+			return v > 0 ? Math.round(v * 10) / 10 : null;
+		},
+		assign: (r, v) => {
+			r.hrv_ms = v;
+		}
+	},
+	{
+		dataType: 'daily-oxygen-saturation',
+		fieldKey: 'dailyOxygenSaturation',
+		filterField: 'daily_oxygen_saturation.date',
+		extract: (o) => {
+			const v = num(o.averagePercentage ?? o.oxygenSaturationPercentage ?? o.average);
+			return v > 0 ? Math.round((v <= 1 ? v * 100 : v) * 10) / 10 : null;
+		},
+		assign: (r, v) => {
+			r.spo2_pct = v;
+		}
+	},
+	{
+		dataType: 'daily-vo2-max',
+		fieldKey: 'dailyVo2Max',
+		filterField: 'daily_vo2_max.date',
+		extract: (o) => {
+			const v = num(o.vo2Max ?? o.millilitersPerKilogramPerMinute);
+			return v > 0 ? Math.round(v * 10) / 10 : null;
+		},
+		assign: (r, v) => {
+			r.vo2_max = v;
+		}
+	},
+	{
+		dataType: 'daily-respiratory-rate',
+		fieldKey: 'dailyRespiratoryRate',
+		filterField: 'daily_respiratory_rate.date',
+		extract: (o) => {
+			const v = num(o.breathsPerMinute ?? o.averageBreathsPerMinute);
+			return v > 0 ? Math.round(v * 10) / 10 : null;
+		},
+		assign: (r, v) => {
+			r.respiratory_rate = v;
+		}
+	}
+];
+
+export async function fetchDailyVitals(
+	accessToken: string,
+	startDate: string,
+	endDate: string,
+	dataSourceFamily = 'users/me/dataSourceFamilies/all-sources',
+	opts: RequestOptions = {}
+): Promise<{ rows: Omit<DailyVitalsRow, 'synced_at'>[]; warnings: string[] }> {
+	const exclusiveEnd = addDaysIso(endDate, 1);
+	const warnings: string[] = [];
+	const byDate = new Map<string, Omit<DailyVitalsRow, 'synced_at'>>();
+	const ensure = (date: string) => {
+		let row = byDate.get(date);
+		if (!row) {
+			row = {
+				source: 'fitbit',
+				date,
+				resting_hr: null,
+				hrv_ms: null,
+				spo2_pct: null,
+				vo2_max: null,
+				respiratory_rate: null,
+				active_kcal: null,
+				total_kcal: null,
+				weight_kg: null
+			};
+			byDate.set(date, row);
+		}
+		return row;
+	};
+
+	for (const spec of DAILY_VITAL_SPECS) {
+		try {
+			const filter = `${spec.filterField} >= "${startDate}" AND ${spec.filterField} < "${exclusiveEnd}"`;
+			let pageToken: string | undefined;
+			do {
+				const sp = new URLSearchParams({ filter, dataSourceFamily, pageSize: '100' });
+				if (pageToken) sp.set('pageToken', pageToken);
+				const resp = await healthFetchJson<{
+					reconciledDataPoints?: Array<Record<string, unknown>>;
+					dataPoints?: Array<Record<string, unknown>>;
+					nextPageToken?: string;
+				}>(`${GOOGLE_HEALTH_BASE}/users/me/dataTypes/${spec.dataType}/dataPoints:reconcile?${sp.toString()}`, accessToken, {}, opts);
+
+				for (const dp of resp.reconciledDataPoints ?? resp.dataPoints ?? []) {
+					const payload = dp[spec.fieldKey];
+					if (!payload || typeof payload !== 'object') continue;
+					const obj = payload as Record<string, unknown>;
+					const date = formatCivilDate(obj.date) ?? formatCivilDate(obj.civilTime);
+					if (!date) continue;
+					const val = spec.extract(obj);
+					if (val !== null) spec.assign(ensure(date), val);
+				}
+				pageToken = resp.nextPageToken || undefined;
+			} while (pageToken);
+		} catch (err) {
+			if (err instanceof HealthApiError && err.status === 403) {
+				warnings.push(`${spec.dataType}: missing OAuth scope`);
+				continue;
+			}
+			warnings.push(`${spec.dataType}: ${err instanceof Error ? err.message : String(err)}`);
+		}
+	}
+
+	for (const kcalType of ['active-energy-burned', 'total-calories'] as const) {
+		try {
+			const pts = await fetchDailyRollup(accessToken, kcalType, startDate, endDate, dataSourceFamily, opts);
+			for (const p of pts) {
+				if (!p.present || p.value <= 0) continue;
+				const row = ensure(p.date);
+				if (kcalType === 'active-energy-burned') row.active_kcal = Math.round(p.value);
+				else row.total_kcal = Math.round(p.value);
+			}
+		} catch (err) {
+			if (err instanceof HealthApiError && err.status === 403) {
+				warnings.push(`${kcalType}: missing OAuth scope`);
+				continue;
+			}
+			warnings.push(`${kcalType}: ${err instanceof Error ? err.message : String(err)}`);
+		}
+	}
+
+	return { rows: [...byDate.values()], warnings };
+}
+
+function normalizeGoogleSleepStage(raw: string | undefined): SleepStageType | null {
+	if (!raw) return null;
+	const t = raw.toUpperCase();
+	if (t === 'DEEP') return 'deep';
+	if (t === 'REM') return 'rem';
+	if (t === 'LIGHT' || t === 'ASLEEP') return 'light';
+	if (t === 'AWAKE' || t === 'OUT_OF_BED') return 'awake';
+	return null;
+}
+
+interface RawSleepPoint {
+	name?: string;
+	dataPointName?: string;
+	sleep?: {
+		interval?: {
+			startTime?: string;
+			endTime?: string;
+			civilEndTime?: unknown;
+		};
+		stages?: Array<{
+			type?: string;
+			startTime?: string;
+			endTime?: string;
+		}>;
+		summary?: {
+			minutesAsleep?: number | string;
+			minutesAwake?: number | string;
+			minutesInSleepPeriod?: number | string;
+			stagesSummary?: Array<{
+				type?: string;
+				minutes?: number | string;
+			}>;
+		};
+	};
+}
+
+export async function fetchSleepSessions(
+	accessToken: string,
+	startDate: string,
+	endDate: string,
+	dataSourceFamily = 'users/me/dataSourceFamilies/all-sources',
+	opts: RequestOptions = {}
+): Promise<Omit<SleepSessionRow, 'synced_at'>[]> {
+	const exclusiveEnd = addDaysIso(endDate, 1);
+	const filter = `sleep.interval.civil_end_time >= "${startDate}T00:00:00" AND sleep.interval.civil_end_time < "${exclusiveEnd}T00:00:00"`;
+	const out: Omit<SleepSessionRow, 'synced_at'>[] = [];
+	let pageToken: string | undefined;
+
+	do {
+		const sp = new URLSearchParams({ filter, dataSourceFamily, pageSize: '100' });
+		if (pageToken) sp.set('pageToken', pageToken);
+
+		const resp = await healthFetchJson<{
+			reconciledDataPoints?: RawSleepPoint[];
+			dataPoints?: RawSleepPoint[];
+			nextPageToken?: string;
+		}>(`${GOOGLE_HEALTH_BASE}/users/me/dataTypes/sleep/dataPoints:reconcile?${sp.toString()}`, accessToken, {}, opts);
+
+		for (const dp of resp.reconciledDataPoints ?? resp.dataPoints ?? []) {
+			const sl = dp.sleep;
+			if (!sl?.interval?.startTime || !sl.interval.endTime) continue;
+
+			const startTime = sl.interval.startTime;
+			const endTime = sl.interval.endTime;
+			const date = formatCivilDate(sl.interval.civilEndTime) ?? endTime.slice(0, 10);
+			if (!date) continue;
+
+			const stages: SleepStageInterval[] = [];
+			let stageDeep = 0;
+			let stageRem = 0;
+			let stageLight = 0;
+			let stageAwake = 0;
+
+			for (const seg of sl.stages ?? []) {
+				const st = normalizeGoogleSleepStage(seg.type);
+				if (!st || !seg.startTime || !seg.endTime) continue;
+				const dur = Math.max(0, Math.round((Date.parse(seg.endTime) - Date.parse(seg.startTime)) / 1000));
+				if (dur <= 0) continue;
+				stages.push({ stage: st, start_time: seg.startTime, end_time: seg.endTime, duration_sec: dur });
+				if (st === 'deep') stageDeep += dur;
+				else if (st === 'rem') stageRem += dur;
+				else if (st === 'light') stageLight += dur;
+				else stageAwake += dur;
+			}
+
+			// Guard against Google's known duplicate stagesSummary entries bug on :reconcile
+			const seenTypes = new Set<SleepStageType>();
+			let sumDeep = 0;
+			let sumRem = 0;
+			let sumLight = 0;
+			let sumAwake = 0;
+			for (const entry of sl.summary?.stagesSummary ?? []) {
+				const st = normalizeGoogleSleepStage(entry.type);
+				if (!st || seenTypes.has(st)) continue;
+				seenTypes.add(st);
+				const sec = Math.max(0, Math.round(num(entry.minutes) * 60));
+				if (st === 'deep') sumDeep = sec;
+				else if (st === 'rem') sumRem = sec;
+				else if (st === 'light') sumLight = sec;
+				else sumAwake = sec;
+			}
+
+			const deepSec = sumDeep > 0 ? sumDeep : stageDeep;
+			const remSec = sumRem > 0 ? sumRem : stageRem;
+			const lightSec = sumLight > 0 ? sumLight : stageLight;
+			const awakeSec =
+				sumAwake > 0
+					? sumAwake
+					: stageAwake > 0
+						? stageAwake
+						: Math.max(0, Math.round(num(sl.summary?.minutesAwake) * 60));
+			const spanSec = Math.max(0, Math.round((Date.parse(endTime) - Date.parse(startTime)) / 1000));
+			const inBedSec =
+				sl.summary?.minutesInSleepPeriod !== undefined
+					? Math.max(0, Math.round(num(sl.summary.minutesInSleepPeriod) * 60))
+					: spanSec;
+			const durationSec =
+				sl.summary?.minutesAsleep !== undefined
+					? Math.max(0, Math.round(num(sl.summary.minutesAsleep) * 60))
+					: deepSec + remSec + lightSec;
+			const efficiencyPct = inBedSec > 0 ? Math.max(0, Math.min(100, Math.round((durationSec / inBedSec) * 100))) : null;
+
+			const rawName = dp.dataPointName ?? dp.name ?? '';
+			const id =
+				rawName.split('/').filter(Boolean).at(-1) ||
+				`sleep-${startTime}`.replace(/[^a-zA-Z0-9_-]/g, '_');
+
+			out.push({
+				id,
+				source: 'fitbit',
+				date,
+				start_time: startTime,
+				end_time: endTime,
+				duration_sec: durationSec,
+				in_bed_sec: inBedSec,
+				deep_sec: deepSec,
+				rem_sec: remSec,
+				light_sec: lightSec,
+				awake_sec: awakeSec,
+				efficiency_pct: efficiencyPct,
+				stages_json: stages.length > 0 ? JSON.stringify(stages) : null
 			});
 		}
 		pageToken = resp.nextPageToken || undefined;
@@ -524,8 +951,8 @@ export async function runSync(
 
 	let workoutsSynced = 0;
 	try {
-		const list = await fetchExercises(token, startDate, endDate, config.dataSourceFamily, options.requestOpts);
-		for (const w of list) {
+		const list = await fetchExercisesWithDetails(token, startDate, endDate, config.dataSourceFamily, options.requestOpts);
+		for (const { workout: w, detail } of list) {
 			await db.execute(
 				`INSERT INTO workouts (id, source, type, date, start_time, duration_sec, distance_m, avg_hr, active_zone_minutes, avg_pace_sec_per_km, synced_at)
 				 VALUES (?, 'fitbit', ?, ?, ?, ?, ?, ?, ?, ?, ?)
@@ -542,14 +969,110 @@ export async function runSync(
 				   synced_at = excluded.synced_at`,
 				[w.id, w.type, w.date, w.start_time, w.duration_sec, w.distance_m, w.avg_hr, w.active_zone_minutes, w.avg_pace_sec_per_km, nowIso]
 			);
+			if (detail) {
+				await db.execute(
+					`INSERT INTO workout_details (workout_id, calories_kcal, elevation_m, avg_cadence, avg_stride_m, max_hr, hr_zones_json, splits_json, samples_json, synced_at)
+					 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+					 ON CONFLICT(workout_id) DO UPDATE SET
+					   calories_kcal = COALESCE(excluded.calories_kcal, workout_details.calories_kcal),
+					   elevation_m = COALESCE(excluded.elevation_m, workout_details.elevation_m),
+					   avg_cadence = COALESCE(excluded.avg_cadence, workout_details.avg_cadence),
+					   avg_stride_m = COALESCE(excluded.avg_stride_m, workout_details.avg_stride_m),
+					   max_hr = COALESCE(excluded.max_hr, workout_details.max_hr),
+					   hr_zones_json = COALESCE(excluded.hr_zones_json, workout_details.hr_zones_json),
+					   splits_json = COALESCE(excluded.splits_json, workout_details.splits_json),
+					   samples_json = COALESCE(excluded.samples_json, workout_details.samples_json),
+					   synced_at = excluded.synced_at`,
+					[
+						detail.workout_id,
+						detail.calories_kcal,
+						detail.elevation_m,
+						detail.avg_cadence,
+						detail.avg_stride_m,
+						detail.max_hr,
+						detail.hr_zones_json,
+						detail.splits_json,
+						detail.samples_json,
+						nowIso
+					]
+				);
+			}
 			workoutsSynced++;
 		}
 	} catch (err) {
 		warnings.push(`exercise: ${err instanceof Error ? err.message : String(err)}`);
 	}
 
+	let vitalsSynced = 0;
+	try {
+		const res = await fetchDailyVitals(token, startDate, endDate, config.dataSourceFamily, options.requestOpts);
+		warnings.push(...res.warnings);
+		for (const v of res.rows) {
+			await db.execute(
+				`INSERT INTO daily_vitals (source, date, resting_hr, hrv_ms, spo2_pct, vo2_max, respiratory_rate, active_kcal, total_kcal, weight_kg, synced_at)
+				 VALUES ('fitbit', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+				 ON CONFLICT(source, date) DO UPDATE SET
+				   resting_hr = COALESCE(excluded.resting_hr, daily_vitals.resting_hr),
+				   hrv_ms = COALESCE(excluded.hrv_ms, daily_vitals.hrv_ms),
+				   spo2_pct = COALESCE(excluded.spo2_pct, daily_vitals.spo2_pct),
+				   vo2_max = COALESCE(excluded.vo2_max, daily_vitals.vo2_max),
+				   respiratory_rate = COALESCE(excluded.respiratory_rate, daily_vitals.respiratory_rate),
+				   active_kcal = COALESCE(excluded.active_kcal, daily_vitals.active_kcal),
+				   total_kcal = COALESCE(excluded.total_kcal, daily_vitals.total_kcal),
+				   weight_kg = COALESCE(excluded.weight_kg, daily_vitals.weight_kg),
+				   synced_at = excluded.synced_at`,
+				[v.date, v.resting_hr, v.hrv_ms, v.spo2_pct, v.vo2_max, v.respiratory_rate, v.active_kcal, v.total_kcal, v.weight_kg, nowIso]
+			);
+			vitalsSynced++;
+		}
+	} catch (err) {
+		warnings.push(`vitals: ${err instanceof Error ? err.message : String(err)}`);
+	}
+
+	let sleepSynced = 0;
+	try {
+		const sessions = await fetchSleepSessions(token, startDate, endDate, config.dataSourceFamily, options.requestOpts);
+		for (const s of sessions) {
+			await db.execute(
+				`INSERT INTO sleep_sessions (id, source, date, start_time, end_time, duration_sec, in_bed_sec, deep_sec, rem_sec, light_sec, awake_sec, efficiency_pct, stages_json, synced_at)
+				 VALUES (?, 'fitbit', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+				 ON CONFLICT(id) DO UPDATE SET
+				   source = 'fitbit',
+				   date = excluded.date,
+				   start_time = excluded.start_time,
+				   end_time = excluded.end_time,
+				   duration_sec = excluded.duration_sec,
+				   in_bed_sec = excluded.in_bed_sec,
+				   deep_sec = excluded.deep_sec,
+				   rem_sec = excluded.rem_sec,
+				   light_sec = excluded.light_sec,
+				   awake_sec = excluded.awake_sec,
+				   efficiency_pct = excluded.efficiency_pct,
+				   stages_json = COALESCE(excluded.stages_json, sleep_sessions.stages_json),
+				   synced_at = excluded.synced_at`,
+				[s.id, s.date, s.start_time, s.end_time, s.duration_sec, s.in_bed_sec, s.deep_sec, s.rem_sec, s.light_sec, s.awake_sec, s.efficiency_pct, s.stages_json, nowIso]
+			);
+			sleepSynced++;
+		}
+	} catch (err) {
+		if (err instanceof HealthApiError && err.status === 403) {
+			warnings.push('sleep: missing OAuth scope (reconnect in /sync to grant sleep.readonly)');
+		} else {
+			warnings.push(`sleep: ${err instanceof Error ? err.message : String(err)}`);
+		}
+	}
+
 	await kvWrite(db, 'last_sync_at', nowIso);
 	await kvWrite(db, 'demo_mode', 'false');
 
-	return { ok: warnings.length === 0, startDate, endDate, daysSynced: byDate.size, workoutsSynced, warnings };
+	return {
+		ok: warnings.length === 0,
+		startDate,
+		endDate,
+		daysSynced: byDate.size,
+		workoutsSynced,
+		vitalsSynced,
+		sleepSynced,
+		warnings
+	};
 }

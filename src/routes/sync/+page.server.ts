@@ -22,12 +22,14 @@ export const load: PageServerLoad = async ({ cookies, url }) => {
 	}
 
 	const db = await getDb();
-	const [conn, lastSync, lastIngest, dayCounts, wCounts, dayBySource, wBySource] = await Promise.all([
+	const [conn, lastSync, lastIngest, dayCounts, wCounts, vCounts, sCounts, dayBySource, wBySource] = await Promise.all([
 		getConnectionInfo(db),
 		kvGet(db, 'last_sync_at'),
 		kvGet(db, 'last_ingest_at'),
 		db.query<{ n: number }>('SELECT COUNT(*) AS n FROM daily_activity'),
 		db.query<{ n: number }>('SELECT COUNT(*) AS n FROM workouts'),
+		db.query<{ n: number }>('SELECT COUNT(*) AS n FROM daily_vitals'),
+		db.query<{ n: number }>('SELECT COUNT(*) AS n FROM sleep_sessions'),
 		db.query<{ source: string; n: number }>('SELECT source, COUNT(*) AS n FROM daily_activity GROUP BY source ORDER BY source ASC'),
 		db.query<{ source: string; n: number }>('SELECT source, COUNT(*) AS n FROM workouts GROUP BY source ORDER BY source ASC')
 	]);
@@ -52,6 +54,7 @@ export const load: PageServerLoad = async ({ cookies, url }) => {
 		configured: Boolean(config.adminPassword),
 		oauthReady: Boolean(config.googleClientId && config.googleClientSecret),
 		ingestReady: Boolean(config.ingestSecret),
+		apiReady: Boolean(config.apiSecret || config.ingestSecret),
 		redirectUri: config.googleRedirectUri,
 		dbKind: db.kind,
 		conn,
@@ -59,6 +62,8 @@ export const load: PageServerLoad = async ({ cookies, url }) => {
 		lastIngest,
 		days: Number(dayCounts[0]?.n ?? 0),
 		workouts: Number(wCounts[0]?.n ?? 0),
+		vitalsCount: Number(vCounts[0]?.n ?? 0),
+		sleepCount: Number(sCounts[0]?.n ?? 0),
 		sources,
 		notice: urlErr
 			? { err: true, text: urlErr === 'missing_oauth_env' ? 'set GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET first.' : urlErr }

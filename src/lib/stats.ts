@@ -139,7 +139,7 @@ function normalizeSourceParam(raw: string | null | undefined): string {
 	return clean || 'all';
 }
 
-function mergeDailyByDate(rows: DailyActivityRow[]): DisplayDailyActivity[] {
+export function mergeDailyByDate(rows: DailyActivityRow[]): DisplayDailyActivity[] {
 	const byDate = new Map<string, { row: DailyActivityRow; sources: Set<string> }>();
 	for (const r of rows) {
 		const src = r.source || 'fitbit';
@@ -171,7 +171,7 @@ function mergeDailyByDate(rows: DailyActivityRow[]): DisplayDailyActivity[] {
 		});
 }
 
-function workoutsOverlap(a: WorkoutRow, b: WorkoutRow): boolean {
+export function workoutsOverlap(a: WorkoutRow, b: WorkoutRow): boolean {
 	if (a.type !== b.type) return false;
 	const aStart = Date.parse(a.start_time);
 	const bStart = Date.parse(b.start_time);
@@ -191,7 +191,7 @@ function workoutScore(w: WorkoutRow): number {
 	return (w.distance_m > 0 ? 2 : 0) + (w.avg_hr ? 2 : 0) + (w.source === 'apple' ? 1 : 0);
 }
 
-function dedupeWorkoutsAcrossSources(rows: WorkoutRow[]): DisplayWorkout[] {
+export function dedupeWorkoutsAcrossSources(rows: WorkoutRow[]): DisplayWorkout[] {
 	const asc = [...rows].sort(
 		(a, b) => a.start_time.localeCompare(b.start_time) || a.id.localeCompare(b.id)
 	);

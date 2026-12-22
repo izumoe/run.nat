@@ -3,6 +3,7 @@ import {
 	ADMIN_PASSWORD,
 	CRON_SECRET,
 	INGEST_SECRET,
+	API_SECRET,
 	GOOGLE_CLIENT_ID,
 	GOOGLE_CLIENT_SECRET,
 	GOOGLE_REDIRECT_URI,
@@ -22,6 +23,7 @@ export interface RuntimeConfig {
 	adminPassword: string | undefined;
 	cronSecret: string | undefined;
 	ingestSecret: string | undefined;
+	apiSecret: string | undefined;
 	googleClientId: string | undefined;
 	googleClientSecret: string | undefined;
 	googleRedirectUri: string;
@@ -48,6 +50,7 @@ export function getRuntimeConfig(originOverride?: string): RuntimeConfig {
 		adminPassword: ADMIN_PASSWORD,
 		cronSecret: CRON_SECRET,
 		ingestSecret: INGEST_SECRET,
+		apiSecret: API_SECRET,
 		googleClientId: GOOGLE_CLIENT_ID,
 		googleClientSecret: GOOGLE_CLIENT_SECRET,
 		googleRedirectUri: GOOGLE_REDIRECT_URI ?? `${origin}/api/auth/google/callback`,

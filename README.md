@@ -2,14 +2,16 @@
 
 Minimal, zero-JS, SSR-first **Fitbit / Google Health API v4 + Apple Health** stats server inspired by `goeo.run` — built with **SvelteKit 3 + Svelte 5 + plain SQL**.
 
-- **`/`** — sparse monospace `<pre>` HTML (summary line, 26-week heatmap, monthly strip, recent workouts without fake titles, recent daily stats, optional `?source=` filter when multiple sources exist)
+- **`/`** — sparse monospace `<pre>` HTML (public summary, 26-week heatmap, monthly strip, recent workouts without fake titles, recent daily stats, optional `?source=` filter when multiple sources exist — zero JS, zero Tailwind, no sleep/vitals)
 - **`curl https://run.nat.vg/`** (or **`/plain`**) — raw `text/plain; charset=utf-8`
+- **`/dash`** — private cookie-locked **`shadcn-svelte`** + Tailwind v4 analytics dashboard (Overview, Sleep + interactive hypnogram, Vitals & Recovery, Workouts + per-workout HR/pace curves, zones, splits, and multi-source comparison)
+- **`/api/v1/*`** — private JSON API (`summary`, `daily`, `sleep`, `workouts`, `workouts/:id`) protected by admin cookie or `API_SECRET` / `INGEST_SECRET` (`cache-control: private, no-store`, `x-robots-tag: noindex, nofollow`)
 - **`/sync`** — cookie-locked page to connect Google Health once, inspect per-source counts, run sync/backfill, or seed/clear demo data
 - **`POST /api/sync`** — bearer-protected (`CRON_SECRET`) Google Health sync endpoint (send `Content-Type: application/json`)
-- **`POST /api/ingest`** — bearer / `X-API-Key` protected (`INGEST_SECRET`) push endpoint for Apple Shortcuts, SwiftUI apps, or Health Auto Export JSON v2
+- **`POST /api/ingest`** — bearer / `X-API-Key` protected (`INGEST_SECRET`) push endpoint for Apple Shortcuts, SwiftUI apps, or Health Auto Export JSON v2 (activity, vitals, sleep, workout details)
 - **`GET /healthz`** — healthcheck JSON
 
-No ORM, no settings CMS, no client JS. Just 3 SQLite tables (`daily_activity`, `workouts`, `kv`) in [`schema.sql`](schema.sql) storing each source (`fitbit`, `apple`, or custom) losslessly.
+No ORM, no settings CMS on public routes. Just 6 SQLite tables (`daily_activity`, `workouts`, `daily_vitals`, `sleep_sessions`, `workout_details`, `kv`) in [`schema.sql`](schema.sql) storing each source (`fitbit`, `apple`, or custom) losslessly.
 
 ## Quickstart
 
@@ -28,27 +30,39 @@ Google shut down the legacy Fitbit Web API on November 2, 2026.
 2. Set OAuth consent screen to **External** and add scopes:
    - `https://www.googleapis.com/auth/googlehealth.activity_and_fitness.readonly`
    - `https://www.googleapis.com/auth/googlehealth.health_metrics_and_measurements.readonly`
+   - `https://www.googleapis.com/auth/googlehealth.sleep.readonly`
 3. Add your personal Google email under Test Users, then publish to **In Production** (unverified is fine for personal use) so refresh tokens don't expire every 7 days.
 4. Create a Web OAuth client with redirect URI `https://run.nat.vg/api/auth/google/callback` (and `http://localhost:5173/api/auth/google/callback` for dev).
 5. Visit `/sync`, sign in with `ADMIN_PASSWORD`, and click **connect google**.
 
+## Private API & Dashboard (`/api/v1/*`, `/dash`)
+
+- **`/dash`** uses `ADMIN_PASSWORD` session cookies and loads `shadcn-svelte` + Tailwind v4 exclusively under `/dash` (public `/` stays zero-JS and zero-Tailwind).
+- **`/api/v1/*`** accepts either the admin cookie or `Authorization: Bearer <API_SECRET>` / `X-API-Key: <API_SECRET>` (falls back to `INGEST_SECRET` if `API_SECRET` is unset).
+  - `GET /api/v1/summary?range=90d&source=all&unit=km`
+  - `GET /api/v1/daily?range=90d&source=all`
+  - `GET /api/v1/sleep?range=30d&source=all`
+  - `GET /api/v1/workouts?range=90d&type=run&source=all&limit=100`
+  - `GET /api/v1/workouts/:id`
+
 ## Push Ingest (`POST /api/ingest`)
 
-Push workouts and daily totals from **Apple Shortcuts**, a **SwiftUI** app, or **Health Auto Export JSON v2** without writing back to Google Health:
+Push workouts, daily totals, vitals, and sleep from **Apple Shortcuts**, a **SwiftUI** app, or **Health Auto Export JSON v2** without writing back to Google Health:
 
 - Set `INGEST_SECRET` in env and send `Authorization: Bearer <INGEST_SECRET>` (or `X-API-Key: <INGEST_SECRET>`).
-- Pass `source` in the JSON body or `?source=apple` (default `apple`). Sources are stored independently in `daily_activity` and `workouts` — wearing both Apple Watch and Fitbit preserves both records.
+- Pass `source` in the JSON body or `?source=apple` (default `apple`). Sources are stored independently in `daily_activity`, `daily_vitals`, `sleep_sessions`, and `workouts` — wearing both Apple Watch and Fitbit preserves both records.
 - On `/` and `/plain`, multiple sources are merged automatically (`max` daily totals, cross-source workout deduplication with missing-field backfill) with compact source tags (`apple`, `fitbit`, `apple+fitbit`) and a `?source=` filter once >1 source exists.
 
 ```json
 {
   "source": "apple",
-  "day": { "date": "2026-12-21", "steps": 9420, "distance_km": 7.1, "floors": 12, "exercise_minutes": 45 },
-  "workout": { "type": "run", "start_time": "2026-12-21T07:30:00Z", "duration_min": 30, "distance_km": 6, "avg_hr": 158 }
+  "day": { "date": "2026-12-21", "steps": 9420, "distance_km": 7.1, "floors": 12, "exercise_minutes": 45, "resting_hr": 54, "hrv_ms": 66.2 },
+  "sleep": { "start_time": "2026-12-20T23:10:00Z", "end_time": "2026-12-21T07:10:00Z", "deep_min": 80, "rem_min": 110, "light_min": 260, "awake_min": 30 },
+  "workout": { "type": "run", "start_time": "2026-12-21T07:30:00Z", "duration_min": 30, "distance_km": 6, "avg_hr": 158, "max_hr": 176, "elevation_m": 45, "calories_kcal": 440 }
 }
 ```
 
-Use arrays (`days`, `workouts`) for batch uploads, or send a Health Auto Export JSON v2 payload directly (`data.metrics` / `data.workouts`). Partial `day` updates preserve omitted fields for that `(source, date)`.
+Use arrays (`days`, `vitals`, `sleeps`, `workouts`) for batch uploads, or send a Health Auto Export JSON v2 payload directly (`data.metrics` / `data.workouts`). Partial `day` / `vitals` updates preserve omitted fields for that `(source, date)`.
 
 ## Deployment
 

@@ -4,6 +4,7 @@ import { defineConfig } from 'vitest/config';
 import adapterNode from '@sveltejs/adapter-node';
 import adapterCloudflare from '@sveltejs/adapter-cloudflare';
 import { sveltekit } from '@sveltejs/kit/vite';
+import tailwindcss from '@tailwindcss/vite';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const isCloudflare = process.env.DEPLOY_TARGET === 'cloudflare';
@@ -23,6 +24,7 @@ export default defineConfig({
 		}
 	},
 	plugins: [
+		tailwindcss(),
 		sveltekit({
 			compilerOptions: {
 				runes: ({ filename }) =>
