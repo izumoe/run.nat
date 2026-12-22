@@ -23,7 +23,7 @@ function getWeekdayUtc(dateIso: string): number {
 export async function clearHealthData(db: DbClient): Promise<void> {
 	await db.execute('DELETE FROM workouts');
 	await db.execute('DELETE FROM daily_activity');
-	await db.execute("DELETE FROM kv WHERE key IN ('last_sync_at', 'demo_mode')");
+	await db.execute("DELETE FROM kv WHERE key IN ('last_sync_at', 'last_ingest_at', 'demo_mode')");
 }
 
 export async function seedDemoData(
@@ -47,9 +47,9 @@ export async function seedDemoData(
 
 		if (unwornOffsets.has(offset)) {
 			await db.execute(
-				`INSERT INTO daily_activity (date, steps, distance_m, floors, active_zone_minutes, worn, synced_at)
-				 VALUES (?, 0, 0, 0, 0, 0, ?)
-				 ON CONFLICT(date) DO UPDATE SET steps=0, distance_m=0, floors=0, active_zone_minutes=0, worn=0, synced_at=excluded.synced_at`,
+				`INSERT INTO daily_activity (source, date, steps, distance_m, floors, active_zone_minutes, worn, synced_at)
+				 VALUES ('fitbit', ?, 0, 0, 0, 0, 0, ?)
+				 ON CONFLICT(source, date) DO UPDATE SET steps=0, distance_m=0, floors=0, active_zone_minutes=0, worn=0, synced_at=excluded.synced_at`,
 				[date, nowIso]
 			);
 			dailyRows++;
@@ -77,9 +77,9 @@ export async function seedDemoData(
 			const startIso = `${date}T${isWeekend ? '08' : '06'}:${String(Math.floor(rng() * 59)).padStart(2, '0')}:00Z`;
 
 			await db.execute(
-				`INSERT INTO workouts (id, type, date, start_time, duration_sec, distance_m, avg_hr, active_zone_minutes, avg_pace_sec_per_km, synced_at)
-				 VALUES (?, 'run', ?, ?, ?, ?, ?, ?, ?, ?)
-				 ON CONFLICT(id) DO UPDATE SET type='run', date=excluded.date, start_time=excluded.start_time, duration_sec=excluded.duration_sec, distance_m=excluded.distance_m, avg_hr=excluded.avg_hr, active_zone_minutes=excluded.active_zone_minutes, avg_pace_sec_per_km=excluded.avg_pace_sec_per_km, synced_at=excluded.synced_at`,
+				`INSERT INTO workouts (id, source, type, date, start_time, duration_sec, distance_m, avg_hr, active_zone_minutes, avg_pace_sec_per_km, synced_at)
+				 VALUES (?, 'fitbit', 'run', ?, ?, ?, ?, ?, ?, ?, ?)
+				 ON CONFLICT(id) DO UPDATE SET source='fitbit', type='run', date=excluded.date, start_time=excluded.start_time, duration_sec=excluded.duration_sec, distance_m=excluded.distance_m, avg_hr=excluded.avg_hr, active_zone_minutes=excluded.active_zone_minutes, avg_pace_sec_per_km=excluded.avg_pace_sec_per_km, synced_at=excluded.synced_at`,
 				[`demo-run-${date}`, date, startIso, durSec, distM, avgHr, azm, Math.round(durSec / distKm), nowIso]
 			);
 			workoutRows++;
@@ -97,9 +97,9 @@ export async function seedDemoData(
 			const azm = Math.round((durSec / 60) * (isHike ? 0.65 : 0.35));
 
 			await db.execute(
-				`INSERT INTO workouts (id, type, date, start_time, duration_sec, distance_m, avg_hr, active_zone_minutes, avg_pace_sec_per_km, synced_at)
-				 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-				 ON CONFLICT(id) DO UPDATE SET type=excluded.type, date=excluded.date, start_time=excluded.start_time, duration_sec=excluded.duration_sec, distance_m=excluded.distance_m, avg_hr=excluded.avg_hr, active_zone_minutes=excluded.active_zone_minutes, avg_pace_sec_per_km=excluded.avg_pace_sec_per_km, synced_at=excluded.synced_at`,
+				`INSERT INTO workouts (id, source, type, date, start_time, duration_sec, distance_m, avg_hr, active_zone_minutes, avg_pace_sec_per_km, synced_at)
+				 VALUES (?, 'fitbit', ?, ?, ?, ?, ?, ?, ?, ?, ?)
+				 ON CONFLICT(id) DO UPDATE SET source='fitbit', type=excluded.type, date=excluded.date, start_time=excluded.start_time, duration_sec=excluded.duration_sec, distance_m=excluded.distance_m, avg_hr=excluded.avg_hr, active_zone_minutes=excluded.active_zone_minutes, avg_pace_sec_per_km=excluded.avg_pace_sec_per_km, synced_at=excluded.synced_at`,
 				[`demo-${type}-${date}`, type, date, `${date}T12:15:00Z`, durSec, distM, avgHr, azm, Math.round(durSec / distKm), nowIso]
 			);
 			workoutRows++;
@@ -115,9 +115,9 @@ export async function seedDemoData(
 			const azm = Math.round((durSec / 60) * (isRide ? 0.95 : 0.6));
 
 			await db.execute(
-				`INSERT INTO workouts (id, type, date, start_time, duration_sec, distance_m, avg_hr, active_zone_minutes, avg_pace_sec_per_km, synced_at)
-				 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-				 ON CONFLICT(id) DO UPDATE SET type=excluded.type, date=excluded.date, start_time=excluded.start_time, duration_sec=excluded.duration_sec, distance_m=excluded.distance_m, avg_hr=excluded.avg_hr, active_zone_minutes=excluded.active_zone_minutes, avg_pace_sec_per_km=excluded.avg_pace_sec_per_km, synced_at=excluded.synced_at`,
+				`INSERT INTO workouts (id, source, type, date, start_time, duration_sec, distance_m, avg_hr, active_zone_minutes, avg_pace_sec_per_km, synced_at)
+				 VALUES (?, 'fitbit', ?, ?, ?, ?, ?, ?, ?, ?, ?)
+				 ON CONFLICT(id) DO UPDATE SET source='fitbit', type=excluded.type, date=excluded.date, start_time=excluded.start_time, duration_sec=excluded.duration_sec, distance_m=excluded.distance_m, avg_hr=excluded.avg_hr, active_zone_minutes=excluded.active_zone_minutes, avg_pace_sec_per_km=excluded.avg_pace_sec_per_km, synced_at=excluded.synced_at`,
 				[`demo-${type}-${date}`, type, date, `${date}T18:00:00Z`, durSec, distM, avgHr, azm, distM > 0 ? Math.round(durSec / (distM / 1000)) : null, nowIso]
 			);
 			workoutRows++;
@@ -132,9 +132,9 @@ export async function seedDemoData(
 		const azm = Math.max(0, Math.round(wAzm + (baseSteps > 6500 ? 8 + rng() * 14 : rng() * 6)));
 
 		await db.execute(
-			`INSERT INTO daily_activity (date, steps, distance_m, floors, active_zone_minutes, worn, synced_at)
-			 VALUES (?, ?, ?, ?, ?, 1, ?)
-			 ON CONFLICT(date) DO UPDATE SET steps=excluded.steps, distance_m=excluded.distance_m, floors=excluded.floors, active_zone_minutes=excluded.active_zone_minutes, worn=1, synced_at=excluded.synced_at`,
+			`INSERT INTO daily_activity (source, date, steps, distance_m, floors, active_zone_minutes, worn, synced_at)
+			 VALUES ('fitbit', ?, ?, ?, ?, ?, 1, ?)
+			 ON CONFLICT(source, date) DO UPDATE SET steps=excluded.steps, distance_m=excluded.distance_m, floors=excluded.floors, active_zone_minutes=excluded.active_zone_minutes, worn=1, synced_at=excluded.synced_at`,
 			[date, steps, distM, floors, azm, nowIso]
 		);
 		dailyRows++;

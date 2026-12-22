@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { createClient, type Client } from '@libsql/client';
 import { DATABASE_URL, DATABASE_AUTH_TOKEN } from '$app/env/private';
-import { SCHEMA_SQL } from './schema';
+import { applySchema } from './schema';
 import type { DbClient, SqlArg } from './types';
 
 let cached: DbClient | null = null;
@@ -44,8 +44,6 @@ export function getDbClient(): DbClient {
 export async function ensureSchema(): Promise<void> {
 	const db = getDbClient();
 	if (initialized) return;
-	for (const stmt of SCHEMA_SQL) {
-		await db.execute(stmt);
-	}
+	await applySchema(db);
 	initialized = true;
 }

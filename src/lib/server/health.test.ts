@@ -63,6 +63,7 @@ describe('Google Health API v4', () => {
 		expect(filter).toContain('exercise.interval.civil_start_time < "2026-12-21T00:00:00"');
 		expect(list[0]).toMatchObject({
 			id: 'abc-99',
+			source: 'fitbit',
 			type: 'run',
 			date: '2026-12-20',
 			distance_m: 6000,

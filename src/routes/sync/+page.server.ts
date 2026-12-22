@@ -22,23 +22,44 @@ export const load: PageServerLoad = async ({ cookies, url }) => {
 	}
 
 	const db = await getDb();
-	const [conn, lastSync, dayCounts, wCounts] = await Promise.all([
+	const [conn, lastSync, lastIngest, dayCounts, wCounts, dayBySource, wBySource] = await Promise.all([
 		getConnectionInfo(db),
 		kvGet(db, 'last_sync_at'),
+		kvGet(db, 'last_ingest_at'),
 		db.query<{ n: number }>('SELECT COUNT(*) AS n FROM daily_activity'),
-		db.query<{ n: number }>('SELECT COUNT(*) AS n FROM workouts')
+		db.query<{ n: number }>('SELECT COUNT(*) AS n FROM workouts'),
+		db.query<{ source: string; n: number }>('SELECT source, COUNT(*) AS n FROM daily_activity GROUP BY source ORDER BY source ASC'),
+		db.query<{ source: string; n: number }>('SELECT source, COUNT(*) AS n FROM workouts GROUP BY source ORDER BY source ASC')
 	]);
+
+	const sourceMap = new Map<string, { days: number; workouts: number }>();
+	for (const row of dayBySource) {
+		const entry = sourceMap.get(row.source) ?? { days: 0, workouts: 0 };
+		entry.days = Number(row.n ?? 0);
+		sourceMap.set(row.source, entry);
+	}
+	for (const row of wBySource) {
+		const entry = sourceMap.get(row.source) ?? { days: 0, workouts: 0 };
+		entry.workouts = Number(row.n ?? 0);
+		sourceMap.set(row.source, entry);
+	}
+	const sources = [...sourceMap.entries()]
+		.sort((a, b) => a[0].localeCompare(b[0]))
+		.map(([source, counts]) => ({ source, ...counts }));
 
 	return {
 		authed: true as const,
 		configured: Boolean(config.adminPassword),
 		oauthReady: Boolean(config.googleClientId && config.googleClientSecret),
+		ingestReady: Boolean(config.ingestSecret),
 		redirectUri: config.googleRedirectUri,
 		dbKind: db.kind,
 		conn,
 		lastSync,
+		lastIngest,
 		days: Number(dayCounts[0]?.n ?? 0),
 		workouts: Number(wCounts[0]?.n ?? 0),
+		sources,
 		notice: urlErr
 			? { err: true, text: urlErr === 'missing_oauth_env' ? 'set GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET first.' : urlErr }
 			: connectedMsg

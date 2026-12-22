@@ -1,7 +1,7 @@
 import { createClient } from '@libsql/client/web';
 import { env as cfEnv } from 'cloudflare:workers';
 import { DATABASE_URL, DATABASE_AUTH_TOKEN } from '$app/env/private';
-import { SCHEMA_SQL } from './schema';
+import { applySchema } from './schema';
 import type { DbClient, SqlArg } from './types';
 
 interface D1StmtLike {
@@ -85,8 +85,6 @@ export function getDbClient(): DbClient {
 export async function ensureSchema(): Promise<void> {
 	const db = getDbClient();
 	if (initialized) return;
-	for (const stmt of SCHEMA_SQL) {
-		await db.execute(stmt);
-	}
+	await applySchema(db);
 	initialized = true;
 }

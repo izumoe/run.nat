@@ -8,6 +8,7 @@ export interface DbClient {
 }
 
 export interface DailyActivityRow {
+	source: string;
 	date: string;
 	steps: number;
 	distance_m: number;
@@ -19,6 +20,7 @@ export interface DailyActivityRow {
 
 export interface WorkoutRow {
 	id: string;
+	source: string;
 	type: string;
 	date: string;
 	start_time: string;

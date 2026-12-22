@@ -102,16 +102,16 @@ function num(raw: unknown): number {
 	return 0;
 }
 
-function shortType(activityType: string): string {
-	const t = activityType.toUpperCase();
-	if (t.includes('RUN')) return 'run';
+export function normalizeWorkoutType(activityType: string): string {
+	const t = activityType.trim().toUpperCase().replace(/[^A-Z0-9]+/g, '_');
+	if (t.includes('RUN') || t.includes('JOG') || t.includes('TREADMILL')) return 'run';
 	if (t.includes('WALK')) return 'walk';
 	if (t.includes('HIK')) return 'hike';
 	if (t.includes('CYCL') || t.includes('BIKE') || t.includes('SPIN')) return 'ride';
 	if (t.includes('SWIM')) return 'swim';
-	if (t.includes('STRENGTH') || t.includes('WEIGHT')) return 'lift';
-	if (t.includes('YOGA')) return 'yoga';
-	return t.toLowerCase().replace(/_/g, ' ').slice(0, 6) || 'act';
+	if (t.includes('STRENGTH') || t.includes('WEIGHT') || t.includes('LIFT') || t.includes('FUNCTIONAL')) return 'lift';
+	if (t.includes('YOGA') || t.includes('PILATES')) return 'yoga';
+	return t.toLowerCase().replace(/_/g, ' ').trim().slice(0, 6) || 'act';
 }
 
 async function kvRead(db: DbClient, key: string): Promise<string | null> {
@@ -446,7 +446,8 @@ export async function fetchExercises(
 
 			out.push({
 				id,
-				type: shortType(ex.exerciseType ?? 'act'),
+				source: 'fitbit',
+				type: normalizeWorkoutType(ex.exerciseType ?? 'act'),
 				date,
 				start_time: startTime,
 				duration_sec: durationSec,
@@ -508,9 +509,9 @@ export async function runSync(
 
 	for (const [date, d] of byDate.entries()) {
 		await db.execute(
-			`INSERT INTO daily_activity (date, steps, distance_m, floors, active_zone_minutes, worn, synced_at)
-			 VALUES (?, ?, ?, ?, ?, ?, ?)
-			 ON CONFLICT(date) DO UPDATE SET
+			`INSERT INTO daily_activity (source, date, steps, distance_m, floors, active_zone_minutes, worn, synced_at)
+			 VALUES ('fitbit', ?, ?, ?, ?, ?, ?, ?)
+			 ON CONFLICT(source, date) DO UPDATE SET
 			   steps = excluded.steps,
 			   distance_m = excluded.distance_m,
 			   floors = excluded.floors,
@@ -526,9 +527,10 @@ export async function runSync(
 		const list = await fetchExercises(token, startDate, endDate, config.dataSourceFamily, options.requestOpts);
 		for (const w of list) {
 			await db.execute(
-				`INSERT INTO workouts (id, type, date, start_time, duration_sec, distance_m, avg_hr, active_zone_minutes, avg_pace_sec_per_km, synced_at)
-				 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+				`INSERT INTO workouts (id, source, type, date, start_time, duration_sec, distance_m, avg_hr, active_zone_minutes, avg_pace_sec_per_km, synced_at)
+				 VALUES (?, 'fitbit', ?, ?, ?, ?, ?, ?, ?, ?, ?)
 				 ON CONFLICT(id) DO UPDATE SET
+				   source = 'fitbit',
 				   type = excluded.type,
 				   date = excluded.date,
 				   start_time = excluded.start_time,

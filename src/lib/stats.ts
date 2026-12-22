@@ -25,9 +25,19 @@ export interface HeatmapCell {
 	level: 0 | 1 | 2 | 3 | 4;
 }
 
+export interface DisplayDailyActivity extends DailyActivityRow {
+	sources: string[];
+}
+
+export interface DisplayWorkout extends WorkoutRow {
+	sources: string[];
+}
+
 export interface StatsViewModel {
 	siteTitle: string;
 	demoMode: boolean;
+	source: string;
+	availableSources: string[];
 	range: RangeKey;
 	rangeLabel: string;
 	unit: Unit;
@@ -52,8 +62,8 @@ export interface StatsViewModel {
 		monthLabels: Array<{ label: string; weekIndex: number }>;
 	};
 	monthly: MonthlyRow[];
-	recentWorkouts: WorkoutRow[];
-	recentDays: DailyActivityRow[];
+	recentWorkouts: DisplayWorkout[];
+	recentDays: DisplayDailyActivity[];
 }
 
 function addDaysUtc(dateIso: string, delta: number): string {
@@ -124,22 +134,143 @@ function toLevel(value: number, t: [number, number, number, number]): 0 | 1 | 2 
 	return 4;
 }
 
-export function parseQuery(url: URL, defaultUnit: Unit): { range: RangeKey; unit: Unit; metric: HeatmapMetric } {
+function normalizeSourceParam(raw: string | null | undefined): string {
+	const clean = (raw ?? '').trim().toLowerCase().replace(/[^a-z0-9_-]+/g, '');
+	return clean || 'all';
+}
+
+function mergeDailyByDate(rows: DailyActivityRow[]): DisplayDailyActivity[] {
+	const byDate = new Map<string, { row: DailyActivityRow; sources: Set<string> }>();
+	for (const r of rows) {
+		const src = r.source || 'fitbit';
+		const existing = byDate.get(r.date);
+		if (!existing) {
+			byDate.set(r.date, {
+				row: { ...r, source: src },
+				sources: new Set([src])
+			});
+			continue;
+		}
+		existing.sources.add(src);
+		existing.row = {
+			source: existing.row.source,
+			date: r.date,
+			steps: Math.max(existing.row.steps, r.steps),
+			distance_m: Math.max(existing.row.distance_m, r.distance_m),
+			floors: Math.max(existing.row.floors, r.floors),
+			active_zone_minutes: Math.max(existing.row.active_zone_minutes, r.active_zone_minutes),
+			worn: existing.row.worn === 1 || r.worn === 1 || existing.row.steps > 0 || r.steps > 0 ? 1 : 0,
+			synced_at: r.synced_at > existing.row.synced_at ? r.synced_at : existing.row.synced_at
+		};
+	}
+	return [...byDate.values()]
+		.sort((a, b) => a.row.date.localeCompare(b.row.date))
+		.map(({ row, sources }) => {
+			const sortedSources = [...sources].sort();
+			return { ...row, source: sortedSources[0] ?? row.source, sources: sortedSources };
+		});
+}
+
+function workoutsOverlap(a: WorkoutRow, b: WorkoutRow): boolean {
+	if (a.type !== b.type) return false;
+	const aStart = Date.parse(a.start_time);
+	const bStart = Date.parse(b.start_time);
+	if (!Number.isFinite(aStart) || !Number.isFinite(bStart)) return false;
+	if (Math.abs(aStart - bStart) <= 600_000) return true;
+	if (a.duration_sec > 0 && b.duration_sec > 0) {
+		const aEnd = aStart + a.duration_sec * 1000;
+		const bEnd = bStart + b.duration_sec * 1000;
+		const overlapMs = Math.min(aEnd, bEnd) - Math.max(aStart, bStart);
+		const minDurMs = Math.min(a.duration_sec, b.duration_sec) * 1000;
+		if (overlapMs >= 0.5 * minDurMs) return true;
+	}
+	return false;
+}
+
+function workoutScore(w: WorkoutRow): number {
+	return (w.distance_m > 0 ? 2 : 0) + (w.avg_hr ? 2 : 0) + (w.source === 'apple' ? 1 : 0);
+}
+
+function dedupeWorkoutsAcrossSources(rows: WorkoutRow[]): DisplayWorkout[] {
+	const asc = [...rows].sort(
+		(a, b) => a.start_time.localeCompare(b.start_time) || a.id.localeCompare(b.id)
+	);
+	const groups: Array<{ items: WorkoutRow[]; sources: Set<string> }> = [];
+
+	for (const w of asc) {
+		const src = w.source || 'fitbit';
+		const normalized = { ...w, source: src };
+		let matched: { items: WorkoutRow[]; sources: Set<string> } | null = null;
+		for (const g of groups) {
+			if (g.sources.has(src)) continue;
+			if (g.items.some((other) => workoutsOverlap(other, normalized))) {
+				matched = g;
+				break;
+			}
+		}
+		if (matched) {
+			matched.items.push(normalized);
+			matched.sources.add(src);
+		} else {
+			groups.push({ items: [normalized], sources: new Set([src]) });
+		}
+	}
+
+	return groups
+		.map(({ items, sources }) => {
+			const ranked = [...items].sort(
+				(a, b) => workoutScore(b) - workoutScore(a) || a.start_time.localeCompare(b.start_time)
+			);
+			const primary = ranked[0];
+			const distanceM = primary.distance_m > 0 ? primary.distance_m : (ranked.find((x) => x.distance_m > 0)?.distance_m ?? 0);
+			const avgHr = primary.avg_hr && primary.avg_hr > 0 ? primary.avg_hr : (ranked.find((x) => x.avg_hr && x.avg_hr > 0)?.avg_hr ?? null);
+			const azm = primary.active_zone_minutes > 0 ? primary.active_zone_minutes : (ranked.find((x) => x.active_zone_minutes > 0)?.active_zone_minutes ?? 0);
+			const avgPace =
+				primary.avg_pace_sec_per_km && primary.avg_pace_sec_per_km > 0
+					? primary.avg_pace_sec_per_km
+					: (ranked.find((x) => x.avg_pace_sec_per_km && x.avg_pace_sec_per_km > 0)?.avg_pace_sec_per_km ??
+						(distanceM >= 100 && primary.duration_sec > 0
+							? Math.round(primary.duration_sec / (distanceM / METERS_PER_KM))
+							: null));
+			return {
+				...primary,
+				distance_m: distanceM,
+				avg_hr: avgHr,
+				active_zone_minutes: azm,
+				avg_pace_sec_per_km: avgPace,
+				sources: [...sources].sort()
+			};
+		})
+		.sort((a, b) => b.date.localeCompare(a.date) || b.start_time.localeCompare(a.start_time));
+}
+
+export function parseQuery(
+	url: URL,
+	defaultUnit: Unit
+): { range: RangeKey; unit: Unit; metric: HeatmapMetric; source: string } {
 	const r = url.searchParams.get('range');
 	const u = url.searchParams.get('unit');
 	const m = url.searchParams.get('metric');
 	return {
 		range: r === '90d' || r === 'all' || r === 'ytd' ? r : 'ytd',
 		unit: u === 'mi' ? 'mi' : u === 'km' ? 'km' : defaultUnit,
-		metric: m === 'steps' ? 'steps' : 'distance'
+		metric: m === 'steps' ? 'steps' : 'distance',
+		source: normalizeSourceParam(url.searchParams.get('source'))
 	};
 }
 
-export function queryHref(params: { range: RangeKey; unit: Unit; metric: HeatmapMetric; defaultUnit: Unit }): string {
+export function queryHref(params: {
+	range: RangeKey;
+	unit: Unit;
+	metric: HeatmapMetric;
+	source?: string;
+	defaultUnit: Unit;
+}): string {
 	const sp = new URLSearchParams();
 	if (params.range !== 'ytd') sp.set('range', params.range);
 	if (params.unit !== params.defaultUnit) sp.set('unit', params.unit);
 	if (params.metric !== 'distance') sp.set('metric', params.metric);
+	if (params.source && params.source !== 'all') sp.set('source', params.source);
 	const qs = sp.toString();
 	return qs ? `?${qs}` : '';
 }
@@ -147,12 +278,38 @@ export function queryHref(params: { range: RangeKey; unit: Unit; metric: Heatmap
 export function buildStatsViewModel(
 	dailyRows: DailyActivityRow[],
 	workoutRows: WorkoutRow[],
-	opts: { siteTitle: string; demoMode?: boolean; range: RangeKey; unit: Unit; metric: HeatmapMetric; today?: string }
+	opts: {
+		siteTitle: string;
+		demoMode?: boolean;
+		source?: string;
+		range: RangeKey;
+		unit: Unit;
+		metric: HeatmapMetric;
+		today?: string;
+	}
 ): StatsViewModel {
-	const sortedDaily = [...dailyRows].sort((a, b) => a.date.localeCompare(b.date));
-	const sortedWorkouts = [...workoutRows].sort((a, b) =>
-		b.date.localeCompare(a.date) || b.start_time.localeCompare(a.start_time)
-	);
+	const sourceSet = new Set<string>();
+	for (const d of dailyRows) if (d.source) sourceSet.add(d.source);
+	for (const w of workoutRows) if (w.source) sourceSet.add(w.source);
+	const availableSources = [...sourceSet].sort();
+
+	const source = normalizeSourceParam(opts.source);
+	const filteredDaily = source === 'all' ? dailyRows : dailyRows.filter((d) => (d.source || 'fitbit') === source);
+	const filteredWorkouts = source === 'all' ? workoutRows : workoutRows.filter((w) => (w.source || 'fitbit') === source);
+
+	const sortedDaily: DisplayDailyActivity[] =
+		source === 'all'
+			? mergeDailyByDate(filteredDaily)
+			: [...filteredDaily]
+					.sort((a, b) => a.date.localeCompare(b.date))
+					.map((d) => ({ ...d, source: d.source || 'fitbit', sources: [d.source || 'fitbit'] }));
+
+	const sortedWorkouts: DisplayWorkout[] =
+		source === 'all'
+			? dedupeWorkoutsAcrossSources(filteredWorkouts)
+			: [...filteredWorkouts]
+					.sort((a, b) => b.date.localeCompare(a.date) || b.start_time.localeCompare(a.start_time))
+					.map((w) => ({ ...w, source: w.source || 'fitbit', sources: [w.source || 'fitbit'] }));
 
 	const today =
 		opts.today ?? sortedDaily.at(-1)?.date ?? sortedWorkouts[0]?.date ?? new Date().toISOString().slice(0, 10);
@@ -161,7 +318,7 @@ export function buildStatsViewModel(
 	const rangeLabel = opts.range === '90d' ? '90d' : opts.range === 'all' ? 'all' : today.slice(0, 4);
 
 	const dailyByDate = new Map(sortedDaily.map((d) => [d.date, d]));
-	const workoutsByDate = new Map<string, WorkoutRow[]>();
+	const workoutsByDate = new Map<string, DisplayWorkout[]>();
 	for (const w of sortedWorkouts) {
 		const arr = workoutsByDate.get(w.date) ?? [];
 		arr.push(w);
@@ -302,6 +459,8 @@ export function buildStatsViewModel(
 	return {
 		siteTitle: opts.siteTitle,
 		demoMode: Boolean(opts.demoMode),
+		source,
+		availableSources,
 		range: opts.range,
 		rangeLabel,
 		unit: opts.unit,
@@ -326,6 +485,7 @@ export function buildStatsViewModel(
 
 export function renderPreText(vm: StatsViewModel): string {
 	const u = vm.unit;
+	const showSources = vm.availableSources.length > 1 && vm.source === 'all';
 	const summary = [
 		[
 			vm.rangeLabel,
@@ -372,24 +532,23 @@ export function renderPreText(vm: StatsViewModel): string {
 		const pace = w.distance_m >= 500 ? padL(fmtPace(w.avg_pace_sec_per_km, u), 5) : '    —';
 		const hr = w.avg_hr ? `${padL(String(w.avg_hr), 3)}bpm` : '   —  ';
 		const azm = `${padL(String(w.active_zone_minutes), 3)}azm`;
-		return `${w.date}  ${padR(w.type, 4)}  ${dist}  ${time}  ${pace}  ${hr}  ${azm}`;
+		const src = showSources ? `  ${w.sources.join('+')}` : '';
+		return `${w.date}  ${padR(w.type, 4)}  ${dist}  ${time}  ${pace}  ${hr}  ${azm}${src}`;
 	});
 
-	// Recent daily Fitbit activity
+	// Recent daily activity
 	const dayLines = vm.recentDays.map((d) => {
 		if (!d.worn && d.steps === 0) return `${d.date}       —      —    —      —`;
 		const steps = padL(d.steps.toLocaleString('en-US'), 6);
 		const dist = padL(fmtDist(d.distance_m, u, 1), 5);
 		const flr = `${padL(String(Math.round(d.floors)), 2)}f`;
 		const azm = `${padL(String(d.active_zone_minutes), 3)}azm`;
-		return `${d.date}  ${steps}  ${dist}  ${flr}  ${azm}`;
+		const src = showSources ? `  ${d.sources.join('+')}` : '';
+		return `${d.date}  ${steps}  ${dist}  ${flr}  ${azm}${src}`;
 	});
 
-	const parts: string[] = [
-		`${vm.siteTitle}${vm.demoMode ? ' [demo]' : ''}`,
-		summary,
-		heatLines.join('\n')
-	];
+	const title = `${vm.siteTitle}${vm.demoMode ? ' [demo]' : ''}${vm.source !== 'all' ? ` [${vm.source}]` : ''}`;
+	const parts: string[] = [title, summary, heatLines.join('\n')];
 	if (monthLines.length > 0) parts.push(monthLines.join('\n'));
 	parts.push(workoutLines.length > 0 ? `workouts\n${workoutLines.join('\n')}` : 'workouts\n—');
 	parts.push(dayLines.length > 0 ? `days\n${dayLines.join('\n')}` : 'days\n—');
