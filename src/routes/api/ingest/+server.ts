@@ -29,7 +29,7 @@ export const POST: RequestHandler = async ({ request, url }) => {
 	}
 
 	try {
-		const parsed = parseIngestPayload(body, url.searchParams.get('source') ?? undefined);
+		const parsed = parseIngestPayload(body, url.searchParams.get('device') ?? url.searchParams.get('source') ?? undefined);
 		const db = await getDb();
 		const result = await applyIngest(db, parsed);
 		return json({ ok: true, ...result }, { status: 200 });

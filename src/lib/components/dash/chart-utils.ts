@@ -154,21 +154,7 @@ export function topRoundedBarPath(x: number, y: number, w: number, h: number, ra
 	return `M${x1},${yBot} L${x1},${ty} Q${x1},${yTop} ${lx},${yTop} L${rx},${yTop} Q${x2},${yTop} ${x2},${ty} L${x2},${yBot} Z`;
 }
 
-const FALLBACK_SOURCE_COLORS = [
-	'var(--chart-3)',
-	'var(--chart-4)',
-	'var(--chart-1)',
-	'var(--chart-5)',
-	'var(--chart-2)'
-];
-
-export function sourceChartColor(source: string, fallbackIndex = 0): string {
-	const key = source.trim().toLowerCase();
-	if (key === 'apple') return 'var(--chart-5)';
-	if (key === 'fitbit') return 'var(--chart-2)';
-	const idx = ((Math.floor(fallbackIndex) % FALLBACK_SOURCE_COLORS.length) + FALLBACK_SOURCE_COLORS.length) % FALLBACK_SOURCE_COLORS.length;
-	return FALLBACK_SOURCE_COLORS[idx];
-}
+export { sourceChartColor } from '#lib/sources';
 
 export function evenTickIndices(length: number, maxTicks = 6): number[] {
 	if (length <= 0) return [];

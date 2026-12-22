@@ -3,7 +3,7 @@ import path from 'node:path';
 import { createClient } from '@libsql/client';
 import { applySchema } from '../src/lib/server/db/schema';
 import type { DbClient, SqlArg } from '../src/lib/server/db/types';
-import { seedDemoData } from '../src/lib/server/seed';
+import { clearHealthData, seedDemoData } from '../src/lib/server/seed';
 
 async function main() {
 	const url = process.env.DATABASE_URL ?? 'file:./data/health.db';
@@ -26,6 +26,7 @@ async function main() {
 	};
 
 	await applySchema(db);
+	await clearHealthData(db);
 	const result = await seedDemoData(db, { days: 365 });
 	rawClient.close();
 	console.log(`[run.nat] Seeded ${result.dailyRows} days and ${result.workoutRows} workouts (${result.startDate}..${result.endDate})`);

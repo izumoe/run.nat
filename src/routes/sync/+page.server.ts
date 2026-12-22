@@ -110,7 +110,9 @@ export const actions: Actions = {
 	seed: async ({ cookies, url }) => {
 		const config = getRuntimeConfig(url.origin);
 		if (!(await isRequestAdmin(cookies, config))) return fail(401, { error: 'unauthorized.' });
-		const r = await seedDemoData(await getDb(), { days: 365 });
+		const db = await getDb();
+		await clearHealthData(db);
+		const r = await seedDemoData(db, { days: 365 });
 		return { ok: true, message: `seeded ${r.dailyRows}d and ${r.workoutRows} workouts.` };
 	},
 	clear: async ({ cookies, url }) => {

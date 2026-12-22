@@ -9,6 +9,7 @@
 	import { Button } from '#lib/components/ui/button/index.js';
 	import * as Card from '#lib/components/ui/card/index.js';
 	import * as Table from '#lib/components/ui/table/index.js';
+	import { formatSourceLabel, sourceHrvScale } from '#lib/sources';
 	import { fmtClock, fmtDist, fmtPace } from '#lib/stats';
 	import type { PageProps } from './$types';
 
@@ -126,7 +127,7 @@
 				.filter((s) => !hiddenVitalSources.includes(s.source))
 				.map((s) => ({
 					key: `rhr-${s.source}`,
-					label: s.source,
+					label: formatSourceLabel(s.source),
 					color: s.color,
 					maxGap: 5,
 					values: data.daily.vitalsBySource[s.source].resting_hr,
@@ -152,15 +153,19 @@
 			return vitalOverlaySources
 				.filter((s) => data.daily.vitalsBySource[s.source]?.hrv_ms.some((v) => v !== null))
 				.filter((s) => !hiddenVitalSources.includes(s.source))
-				.map((s) => ({
-					key: `hrv-${s.source}`,
-					label: s.source === 'apple' ? 'apple (SDNN)' : s.source === 'fitbit' ? 'fitbit (RMSSD)' : s.source,
-					color: s.color,
-					maxGap: 5,
-					values: data.daily.vitalsBySource[s.source].hrv_ms,
-					tickFormat: (v: number) => String(Math.round(v)),
-					format: (v: number) => `${v.toFixed(1)} ms`
-				}));
+				.map((s) => {
+					const scale = sourceHrvScale(s.source);
+					const label = scale ? `${formatSourceLabel(s.source)} (${scale})` : formatSourceLabel(s.source);
+					return {
+						key: `hrv-${s.source}`,
+						label,
+						color: s.color,
+						maxGap: 5,
+						values: data.daily.vitalsBySource[s.source].hrv_ms,
+						tickFormat: (v: number) => String(Math.round(v)),
+						format: (v: number) => `${v.toFixed(1)} ms`
+					};
+				});
 		}
 		return [
 			{
@@ -182,7 +187,7 @@
 				.filter((s) => !hiddenVitalSources.includes(s.source))
 				.map((s) => ({
 					key: `vo2-${s.source}`,
-					label: s.source,
+					label: formatSourceLabel(s.source),
 					color: s.color,
 					maxGap: 5,
 					values: data.daily.vitalsBySource[s.source].vo2_max,
@@ -332,7 +337,7 @@
 			</h1>
 			<p class="mt-0.5 text-xs text-muted-foreground tabular-nums">
 				{data.summary.from} – {data.summary.to}
-				{#if data.summary.source !== 'all'} · source: {data.summary.source}{/if}
+				{#if data.summary.source !== 'all'} · source: {formatSourceLabel(data.summary.source)}{/if}
 				· {data.summary.totals.days} days
 			</p>
 		</div>
@@ -368,7 +373,7 @@
 						<a
 							href={filterHref({ source: src })}
 							class="rounded-md px-2.5 py-1 text-xs font-medium whitespace-nowrap transition-colors {data.query.source === src ? 'bg-background text-foreground shadow-xs' : 'text-muted-foreground hover:text-foreground'}"
-						>{src}</a>
+						>{formatSourceLabel(src)}</a>
 					{/each}
 				</div>
 			{/if}
@@ -557,7 +562,7 @@
 								<Table.Cell>
 									<div class="flex flex-wrap gap-1">
 										{#each w.sources as src}
-											<Badge variant="outline">{src}</Badge>
+											<Badge variant="outline">{formatSourceLabel(src)}</Badge>
 										{/each}
 									</div>
 								</Table.Cell>
@@ -657,12 +662,12 @@
 											class="inline-block size-2 rounded-full"
 											style={!hiddenSleepSources.includes(opt.source) ? `background:${opt.color};` : `border:1.5px solid ${opt.color};`}
 										></span>
-										<span>{opt.source}</span>
+										<span>{formatSourceLabel(opt.source)}</span>
 									</button>
 								{/each}
 							</div>
 						{:else}
-							<Badge variant="outline">{activeSleepNight.source}</Badge>
+							<Badge variant="outline">{formatSourceLabel(activeSleepNight.source)}</Badge>
 						{/if}
 					</Card.Action>
 				</Card.Header>
@@ -676,7 +681,7 @@
 									<div class="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground tabular-nums">
 										<span class="inline-flex items-center gap-1.5 font-medium text-foreground">
 											<span class="inline-block size-2 rounded-full" style="background:{ses.color};"></span>
-											<span>{ses.source}</span>
+											<span>{formatSourceLabel(ses.source)}</span>
 										</span>
 										<span>
 											{fmtUtcClock(ses.start_time)}–{fmtUtcClock(ses.end_time)} UTC · {fmtDurationHM(ses.duration_sec)} asleep
@@ -724,7 +729,7 @@
 										onclick={() => toggleSleepSource(opt.source)}
 									>
 										<Table.Cell>
-											<Badge variant={opt.source === activeSleepNight.source ? 'secondary' : 'outline'}>{opt.source}</Badge>
+											<Badge variant={opt.source === activeSleepNight.source ? 'secondary' : 'outline'}>{formatSourceLabel(opt.source)}</Badge>
 											{#if opt.source === activeSleepNight.source}
 												<span class="ml-1 text-xs text-muted-foreground">(primary)</span>
 											{/if}
@@ -796,7 +801,7 @@
 								<Table.Cell>
 									<div class="flex flex-wrap gap-1">
 										{#each n.sources as src}
-											<Badge variant="outline">{src}</Badge>
+											<Badge variant="outline">{formatSourceLabel(src)}</Badge>
 										{/each}
 									</div>
 								</Table.Cell>
@@ -872,7 +877,7 @@
 											class="inline-block size-2 rounded-full"
 											style={!hiddenVitalSources.includes(vs.source) ? `background:${vs.color};` : `border:1.5px solid ${vs.color};`}
 										></span>
-										<span>{vs.source}</span>
+										<span>{formatSourceLabel(vs.source)}</span>
 									</button>
 								{/each}
 							</div>
@@ -908,7 +913,7 @@
 											class="inline-block size-2 rounded-full"
 											style={!hiddenVitalSources.includes(vs.source) ? `background:${vs.color};` : `border:1.5px solid ${vs.color};`}
 										></span>
-										<span>{vs.source}</span>
+										<span>{formatSourceLabel(vs.source)}</span>
 									</button>
 								{/each}
 							</div>
@@ -946,7 +951,7 @@
 											class="inline-block size-2 rounded-full"
 											style={!hiddenVitalSources.includes(vs.source) ? `background:${vs.color};` : `border:1.5px solid ${vs.color};`}
 										></span>
-										<span>{vs.source}</span>
+										<span>{formatSourceLabel(vs.source)}</span>
 									</button>
 								{/each}
 							</div>
@@ -1052,7 +1057,7 @@
 								<Table.Cell>
 									<div class="flex flex-wrap gap-1">
 										{#each w.sources as src}
-											<Badge variant="outline">{src}</Badge>
+											<Badge variant="outline">{formatSourceLabel(src)}</Badge>
 										{/each}
 									</div>
 								</Table.Cell>

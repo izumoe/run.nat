@@ -1,3 +1,4 @@
+import { normalizeDeviceSource } from '#lib/sources';
 import { decryptSecret, encryptSecret } from './crypto';
 import type {
 	DailyVitalsRow,
@@ -450,6 +451,22 @@ interface RawExercisePoint {
 	};
 }
 
+function resolveGooglePointSource(dp: Record<string, unknown>): string {
+	const ds = dp.dataSource as { device?: { model?: unknown } } | undefined;
+	const dev = dp.device as { model?: unknown } | undefined;
+	const origin = dp.dataOrigin as { packageName?: unknown } | undefined;
+	const raw =
+		typeof ds?.device?.model === 'string' && ds.device.model.trim()
+			? ds.device.model
+			: typeof dev?.model === 'string' && dev.model.trim()
+				? dev.model
+				: typeof origin?.packageName === 'string' && origin.packageName.trim()
+					? origin.packageName
+					: undefined;
+	if (!raw) return 'fitbit';
+	return normalizeDeviceSource(raw, 'fitbit');
+}
+
 export async function fetchExercisesWithDetails(
 	accessToken: string,
 	startDate: string,
@@ -501,7 +518,7 @@ export async function fetchExercisesWithDetails(
 
 			const workout: Omit<WorkoutRow, 'synced_at'> = {
 				id,
-				source: 'fitbit',
+				source: resolveGooglePointSource(dp as Record<string, unknown>),
 				type: normalizeWorkoutType(ex.exerciseType ?? 'act'),
 				date,
 				start_time: startTime,
@@ -870,7 +887,7 @@ export async function fetchSleepSessions(
 
 			out.push({
 				id,
-				source: 'fitbit',
+				source: resolveGooglePointSource(dp as Record<string, unknown>),
 				date,
 				start_time: startTime,
 				end_time: endTime,
@@ -955,9 +972,9 @@ export async function runSync(
 		for (const { workout: w, detail } of list) {
 			await db.execute(
 				`INSERT INTO workouts (id, source, type, date, start_time, duration_sec, distance_m, avg_hr, active_zone_minutes, avg_pace_sec_per_km, synced_at)
-				 VALUES (?, 'fitbit', ?, ?, ?, ?, ?, ?, ?, ?, ?)
+				 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 				 ON CONFLICT(id) DO UPDATE SET
-				   source = 'fitbit',
+				   source = excluded.source,
 				   type = excluded.type,
 				   date = excluded.date,
 				   start_time = excluded.start_time,
@@ -967,7 +984,7 @@ export async function runSync(
 				   active_zone_minutes = excluded.active_zone_minutes,
 				   avg_pace_sec_per_km = excluded.avg_pace_sec_per_km,
 				   synced_at = excluded.synced_at`,
-				[w.id, w.type, w.date, w.start_time, w.duration_sec, w.distance_m, w.avg_hr, w.active_zone_minutes, w.avg_pace_sec_per_km, nowIso]
+				[w.id, w.source, w.type, w.date, w.start_time, w.duration_sec, w.distance_m, w.avg_hr, w.active_zone_minutes, w.avg_pace_sec_per_km, nowIso]
 			);
 			if (detail) {
 				await db.execute(
@@ -1010,7 +1027,7 @@ export async function runSync(
 		for (const v of res.rows) {
 			await db.execute(
 				`INSERT INTO daily_vitals (source, date, resting_hr, hrv_ms, spo2_pct, vo2_max, respiratory_rate, active_kcal, total_kcal, weight_kg, synced_at)
-				 VALUES ('fitbit', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+				 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 				 ON CONFLICT(source, date) DO UPDATE SET
 				   resting_hr = COALESCE(excluded.resting_hr, daily_vitals.resting_hr),
 				   hrv_ms = COALESCE(excluded.hrv_ms, daily_vitals.hrv_ms),
@@ -1021,7 +1038,7 @@ export async function runSync(
 				   total_kcal = COALESCE(excluded.total_kcal, daily_vitals.total_kcal),
 				   weight_kg = COALESCE(excluded.weight_kg, daily_vitals.weight_kg),
 				   synced_at = excluded.synced_at`,
-				[v.date, v.resting_hr, v.hrv_ms, v.spo2_pct, v.vo2_max, v.respiratory_rate, v.active_kcal, v.total_kcal, v.weight_kg, nowIso]
+				[v.source, v.date, v.resting_hr, v.hrv_ms, v.spo2_pct, v.vo2_max, v.respiratory_rate, v.active_kcal, v.total_kcal, v.weight_kg, nowIso]
 			);
 			vitalsSynced++;
 		}
@@ -1035,9 +1052,9 @@ export async function runSync(
 		for (const s of sessions) {
 			await db.execute(
 				`INSERT INTO sleep_sessions (id, source, date, start_time, end_time, duration_sec, in_bed_sec, deep_sec, rem_sec, light_sec, awake_sec, efficiency_pct, stages_json, synced_at)
-				 VALUES (?, 'fitbit', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+				 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 				 ON CONFLICT(id) DO UPDATE SET
-				   source = 'fitbit',
+				   source = excluded.source,
 				   date = excluded.date,
 				   start_time = excluded.start_time,
 				   end_time = excluded.end_time,
@@ -1050,7 +1067,7 @@ export async function runSync(
 				   efficiency_pct = excluded.efficiency_pct,
 				   stages_json = COALESCE(excluded.stages_json, sleep_sessions.stages_json),
 				   synced_at = excluded.synced_at`,
-				[s.id, s.date, s.start_time, s.end_time, s.duration_sec, s.in_bed_sec, s.deep_sec, s.rem_sec, s.light_sec, s.awake_sec, s.efficiency_pct, s.stages_json, nowIso]
+				[s.id, s.source, s.date, s.start_time, s.end_time, s.duration_sec, s.in_bed_sec, s.deep_sec, s.rem_sec, s.light_sec, s.awake_sec, s.efficiency_pct, s.stages_json, nowIso]
 			);
 			sleepSynced++;
 		}

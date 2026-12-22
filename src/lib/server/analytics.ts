@@ -5,6 +5,7 @@ import {
 	workoutsOverlap,
 	type Unit
 } from '#lib/stats';
+import { sourcePriority } from '#lib/sources';
 import type {
 	DailyActivityRow,
 	DailyVitalsRow,
@@ -153,8 +154,10 @@ function mergeVitalsByDate(rows: DailyVitalsRow[], sourceFilter: string): Merged
 	return [...byDate.entries()]
 		.sort((a, b) => a[0].localeCompare(b[0]))
 		.map(([date, list]) => {
-			// Prefer apple for same-day numeric tie-breaking on single measurements when both exist
-			const ranked = [...list].sort((a, b) => (a.source === 'apple' ? -1 : b.source === 'apple' ? 1 : a.source.localeCompare(b.source)));
+			// Prefer higher-priority wearable device for single measurements when multiple exist
+			const ranked = [...list].sort(
+				(a, b) => sourcePriority(b.source) - sourcePriority(a.source) || a.source.localeCompare(b.source)
+			);
 			const firstNonNull = <K extends keyof DailyVitalsRow>(key: K): DailyVitalsRow[K] => {
 				for (const item of ranked) {
 					if (item[key] !== null && item[key] !== undefined) return item[key];
@@ -169,7 +172,7 @@ function mergeVitalsByDate(rows: DailyVitalsRow[], sourceFilter: string): Merged
 				date,
 				sources: [...new Set(list.map((x) => x.source))].sort(),
 				resting_hr: avg(list.map((x) => x.resting_hr), 0),
-				// Prefer one primary source (apple, else fitbit) because Apple SDNN and Fitbit RMSSD use different scales
+				// Prefer one primary device so incompatible HRV scales (SDNN vs RMSSD) never blend
 				hrv_ms: firstNonNull('hrv_ms'),
 				spo2_pct: avg(list.map((x) => x.spo2_pct), 1),
 				vo2_max: firstNonNull('vo2_max'),
@@ -571,7 +574,9 @@ export async function getWorkoutByIdAnalytics(db: DbClient, id: string): Promise
 		'SELECT id, source, type, date, start_time, duration_sec, distance_m, avg_hr, active_zone_minutes, avg_pace_sec_per_km, synced_at FROM workouts WHERE date = ? AND id != ? AND source != ?',
 		[target.date, target.id, target.source]
 	);
-	const overlapping = sameDay.filter((w) => workoutsOverlap(target, w));
+	const overlapping = sameDay
+		.filter((w) => workoutsOverlap(target, w))
+		.sort((a, b) => a.source.localeCompare(b.source));
 	const sources = [...new Set([target.source, ...overlapping.map((x) => x.source)])].sort();
 
 	return {

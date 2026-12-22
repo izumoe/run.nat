@@ -98,4 +98,30 @@ describe('stats & pre renderer', () => {
 		expect(appleText.startsWith('run.nat [apple]\n')).toBe(true);
 		expect(appleText).not.toContain('fitbit');
 	});
+
+	it('deduplicates 3-device overlapping workout (airpods + apple-watch + fitbit) with HR-only earbuds never beating GPS watch', () => {
+		const multiWorkouts: WorkoutRow[] = [
+			{ id: 'airpods:r1', source: 'airpods', type: 'run', date: '2026-12-20', start_time: '2026-12-20T08:00:10Z', duration_sec: 1800, distance_m: 0, avg_hr: 158, active_zone_minutes: 0, avg_pace_sec_per_km: null, synced_at: '' },
+			{ id: 'apple-watch:r1', source: 'apple-watch', type: 'run', date: '2026-12-20', start_time: '2026-12-20T08:00:00Z', duration_sec: 1802, distance_m: 6010, avg_hr: 156, active_zone_minutes: 0, avg_pace_sec_per_km: 300, synced_at: '' },
+			{ id: 'fitbit:r1', source: 'fitbit', type: 'run', date: '2026-12-20', start_time: '2026-12-20T08:00:05Z', duration_sec: 1805, distance_m: 5980, avg_hr: 154, active_zone_minutes: 33, avg_pace_sec_per_km: 302, synced_at: '' }
+		];
+		const vm = buildStatsViewModel(daily, multiWorkouts, {
+			siteTitle: 'run.nat',
+			range: '90d',
+			unit: 'km',
+			metric: 'distance',
+			today: '2026-12-20'
+		});
+		expect(vm.availableSources).toEqual(['airpods', 'apple-watch', 'fitbit']);
+		expect(vm.totals.runs).toBe(1);
+		expect(vm.recentWorkouts[0]).toMatchObject({
+			id: 'apple-watch:r1',
+			source: 'apple-watch',
+			distance_m: 6010,
+			avg_hr: 156,
+			active_zone_minutes: 33,
+			sources: ['airpods', 'apple-watch', 'fitbit']
+		});
+		expect(renderPreText(vm)).toContain('airpods+apple-watch+fitbit');
+	});
 });

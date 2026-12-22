@@ -1,4 +1,5 @@
 import type { DailyActivityRow, WorkoutRow } from './server/db/types';
+import { sourcePriority } from './sources';
 
 export type Unit = 'km' | 'mi';
 export type RangeKey = '90d' | 'ytd' | 'all';
@@ -188,7 +189,7 @@ export function workoutsOverlap(a: WorkoutRow, b: WorkoutRow): boolean {
 }
 
 function workoutScore(w: WorkoutRow): number {
-	return (w.distance_m > 0 ? 2 : 0) + (w.avg_hr ? 2 : 0) + (w.source === 'apple' ? 1 : 0);
+	return (w.distance_m > 0 ? 2 : 0) + (w.avg_hr ? 2 : 0) + (sourcePriority(w.source) >= 3 ? 1 : 0);
 }
 
 export function dedupeWorkoutsAcrossSources(rows: WorkoutRow[]): DisplayWorkout[] {

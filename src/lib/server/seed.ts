@@ -423,13 +423,14 @@ export async function seedDemoData(
 		await insertWorkoutDetails(db, w, rng2, nowIso);
 	}
 
-	// Third deterministic PRNG for overlapping recent Apple Watch data (keeps Fitbit rows untouched)
+	// Third deterministic PRNG for overlapping recent Apple Watch & AirPods data (keeps Fitbit rows untouched)
 	const rng3 = createRng(20261223);
 	const overlapCutoffDate = addDaysUtc(endDate, -44);
 	const sleepCutoffDate = addDaysUtc(endDate, -29);
+	const airpodsCutoffDate = addDaysUtc(endDate, -29);
 	const flagshipDates = new Set([endDate, addDaysUtc(endDate, -2)]);
-	const appleActivityDates = new Set<string>();
-	const appleHigherDates = new Set<string>();
+	const watchActivityDates = new Set<string>();
+	const watchHigherDates = new Set<string>();
 
 	for (const w of seededWorkouts) {
 		if (w.date < overlapCutoffDate) continue;
@@ -443,33 +444,33 @@ export async function seedDemoData(
 		const distM = w.distanceM > 0 ? Math.max(100, Math.round(w.distanceM * (1 + (rng3() - 0.5) * 0.024))) : 0;
 		const avgHr = Math.round(w.avgHr + (rng3() - 0.5) * 6);
 		const avgPace = distM >= 100 ? Math.round(durSec / (distM / 1000)) : null;
-		const id = `apple:${w.id}`;
+		const id = `apple-watch:${w.id}`;
 
 		await db.execute(
 			`INSERT INTO workouts (id, source, type, date, start_time, duration_sec, distance_m, avg_hr, active_zone_minutes, avg_pace_sec_per_km, synced_at)
-			 VALUES (?, 'apple', ?, ?, ?, ?, ?, ?, 0, ?, ?)
-			 ON CONFLICT(id) DO UPDATE SET source='apple', type=excluded.type, date=excluded.date, start_time=excluded.start_time, duration_sec=excluded.duration_sec, distance_m=excluded.distance_m, avg_hr=excluded.avg_hr, active_zone_minutes=0, avg_pace_sec_per_km=excluded.avg_pace_sec_per_km, synced_at=excluded.synced_at`,
+			 VALUES (?, 'apple-watch', ?, ?, ?, ?, ?, ?, 0, ?, ?)
+			 ON CONFLICT(id) DO UPDATE SET source='apple-watch', type=excluded.type, date=excluded.date, start_time=excluded.start_time, duration_sec=excluded.duration_sec, distance_m=excluded.distance_m, avg_hr=excluded.avg_hr, active_zone_minutes=0, avg_pace_sec_per_km=excluded.avg_pace_sec_per_km, synced_at=excluded.synced_at`,
 			[id, w.type, w.date, startIso, durSec, distM, avgHr, avgPace, nowIso]
 		);
 		await insertWorkoutDetails(
 			db,
-			{ id, source: 'apple', type: w.type, date: w.date, startIso, durationSec: durSec, distanceM: distM, avgHr, avgPace },
+			{ id, source: 'apple-watch', type: w.type, date: w.date, startIso, durationSec: durSec, distanceM: distM, avgHr, avgPace },
 			rng3,
 			nowIso
 		);
-		appleActivityDates.add(w.date);
+		watchActivityDates.add(w.date);
 		workoutRows++;
 	}
 
-	// Up to 3 Apple-only workouts in the last 30 days on days with no Fitbit workout
-	const appleOnlyCandidates: string[] = [];
+	// Up to 3 Apple Watch-only workouts in the last 30 days on days with no Fitbit workout
+	const watchOnlyCandidates: string[] = [];
 	for (let offset = 1; offset <= 29; offset++) {
 		if (unwornOffsets.has(offset)) continue;
 		const d = addDaysUtc(endDate, -offset);
-		if (!fitbitWorkoutDates.has(d)) appleOnlyCandidates.push(d);
+		if (!fitbitWorkoutDates.has(d)) watchOnlyCandidates.push(d);
 	}
-	for (let idx = 0; idx < Math.min(3, appleOnlyCandidates.length); idx++) {
-		const date = appleOnlyCandidates[idx];
+	for (let idx = 0; idx < Math.min(3, watchOnlyCandidates.length); idx++) {
+		const date = watchOnlyCandidates[idx];
 		const isRun = idx === 0;
 		const type = isRun ? 'run' : 'walk';
 		const distKm = Math.round((isRun ? 6.2 + rng3() * 2.8 : 3.0 + rng3() * 1.6) * 100) / 100;
@@ -479,26 +480,26 @@ export async function seedDemoData(
 		const avgHr = Math.round(isRun ? 154 + rng3() * 10 : 108 + rng3() * 10);
 		const startIso = `${date}T${isRun ? '07:20:00Z' : '17:35:00Z'}`;
 		const avgPace = Math.round(durSec / distKm);
-		const id = `apple:demo-only-${type}-${date}`;
+		const id = `apple-watch:demo-only-${type}-${date}`;
 
 		await db.execute(
 			`INSERT INTO workouts (id, source, type, date, start_time, duration_sec, distance_m, avg_hr, active_zone_minutes, avg_pace_sec_per_km, synced_at)
-			 VALUES (?, 'apple', ?, ?, ?, ?, ?, ?, 0, ?, ?)
-			 ON CONFLICT(id) DO UPDATE SET source='apple', type=excluded.type, date=excluded.date, start_time=excluded.start_time, duration_sec=excluded.duration_sec, distance_m=excluded.distance_m, avg_hr=excluded.avg_hr, active_zone_minutes=0, avg_pace_sec_per_km=excluded.avg_pace_sec_per_km, synced_at=excluded.synced_at`,
+			 VALUES (?, 'apple-watch', ?, ?, ?, ?, ?, ?, 0, ?, ?)
+			 ON CONFLICT(id) DO UPDATE SET source='apple-watch', type=excluded.type, date=excluded.date, start_time=excluded.start_time, duration_sec=excluded.duration_sec, distance_m=excluded.distance_m, avg_hr=excluded.avg_hr, active_zone_minutes=0, avg_pace_sec_per_km=excluded.avg_pace_sec_per_km, synced_at=excluded.synced_at`,
 			[id, type, date, startIso, durSec, distM, avgHr, avgPace, nowIso]
 		);
 		await insertWorkoutDetails(
 			db,
-			{ id, source: 'apple', type, date, startIso, durationSec: durSec, distanceM: distM, avgHr, avgPace },
+			{ id, source: 'apple-watch', type, date, startIso, durationSec: durSec, distanceM: distM, avgHr, avgPace },
 			rng3,
 			nowIso
 		);
-		appleActivityDates.add(date);
-		appleHigherDates.add(date);
+		watchActivityDates.add(date);
+		watchHigherDates.add(date);
 		workoutRows++;
 	}
 
-	// Overlapping Apple daily activity, vitals (SDNN HRV higher than Fitbit RMSSD), and sleep sessions
+	// Overlapping Apple Watch daily activity, vitals (SDNN HRV higher than Fitbit RMSSD), and sleep sessions
 	for (let offset = 0; offset < 45; offset++) {
 		if (unwornOffsets.has(offset)) continue;
 		const date = addDaysUtc(endDate, -offset);
@@ -506,17 +507,17 @@ export async function seedDemoData(
 		const fbVitals = vitalsByDate.get(date);
 		if (!fbDaily || !fbVitals) continue;
 
-		const includeDaily = appleActivityDates.has(date) || flagshipDates.has(date) || rng3() < 0.45;
+		const includeDaily = watchActivityDates.has(date) || flagshipDates.has(date) || rng3() < 0.45;
 		if (includeDaily) {
-			const appleWins = appleHigherDates.has(date) || rng3() < 0.15;
-			const scale = appleWins ? 1.03 + rng3() * 0.09 : 0.45 + rng3() * 0.4;
+			const watchWins = watchHigherDates.has(date) || rng3() < 0.15;
+			const scale = watchWins ? 1.03 + rng3() * 0.09 : 0.45 + rng3() * 0.4;
 			const steps = Math.round(fbDaily.steps * scale);
 			const distM = Math.round(fbDaily.distM * scale);
 			const floors = Math.max(0, Math.round(fbDaily.floors * scale));
 
 			await db.execute(
 				`INSERT INTO daily_activity (source, date, steps, distance_m, floors, active_zone_minutes, worn, synced_at)
-				 VALUES ('apple', ?, ?, ?, ?, 0, 1, ?)
+				 VALUES ('apple-watch', ?, ?, ?, ?, 0, 1, ?)
 				 ON CONFLICT(source, date) DO UPDATE SET steps=excluded.steps, distance_m=excluded.distance_m, floors=excluded.floors, active_zone_minutes=0, worn=1, synced_at=excluded.synced_at`,
 				[date, steps, distM, floors, nowIso]
 			);
@@ -533,7 +534,7 @@ export async function seedDemoData(
 
 			await db.execute(
 				`INSERT INTO daily_vitals (source, date, resting_hr, hrv_ms, spo2_pct, vo2_max, respiratory_rate, active_kcal, total_kcal, weight_kg, synced_at)
-				 VALUES ('apple', ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?)
+				 VALUES ('apple-watch', ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?)
 				 ON CONFLICT(source, date) DO UPDATE SET resting_hr=excluded.resting_hr, hrv_ms=excluded.hrv_ms, spo2_pct=excluded.spo2_pct, vo2_max=excluded.vo2_max, respiratory_rate=excluded.respiratory_rate, active_kcal=excluded.active_kcal, total_kcal=excluded.total_kcal, weight_kg=NULL, synced_at=excluded.synced_at`,
 				[date, rhr, hrvMs, spo2Pct, vo2Max, respRate, activeKcal, totalKcal, nowIso]
 			);
@@ -562,10 +563,10 @@ export async function seedDemoData(
 
 			await db.execute(
 				`INSERT INTO sleep_sessions (id, source, date, start_time, end_time, duration_sec, in_bed_sec, deep_sec, rem_sec, light_sec, awake_sec, efficiency_pct, stages_json, synced_at)
-				 VALUES (?, 'apple', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-				 ON CONFLICT(id) DO UPDATE SET source='apple', date=excluded.date, start_time=excluded.start_time, end_time=excluded.end_time, duration_sec=excluded.duration_sec, in_bed_sec=excluded.in_bed_sec, deep_sec=excluded.deep_sec, rem_sec=excluded.rem_sec, light_sec=excluded.light_sec, awake_sec=excluded.awake_sec, efficiency_pct=excluded.efficiency_pct, stages_json=excluded.stages_json, synced_at=excluded.synced_at`,
+				 VALUES (?, 'apple-watch', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+				 ON CONFLICT(id) DO UPDATE SET source='apple-watch', date=excluded.date, start_time=excluded.start_time, end_time=excluded.end_time, duration_sec=excluded.duration_sec, in_bed_sec=excluded.in_bed_sec, deep_sec=excluded.deep_sec, rem_sec=excluded.rem_sec, light_sec=excluded.light_sec, awake_sec=excluded.awake_sec, efficiency_pct=excluded.efficiency_pct, stages_json=excluded.stages_json, synced_at=excluded.synced_at`,
 				[
-					`apple:demo-sleep-${date}`,
+					`apple-watch:demo-sleep-${date}`,
 					date,
 					sleepStartIso,
 					sleepEndIso,
@@ -582,6 +583,63 @@ export async function seedDemoData(
 			);
 			sleepRows++;
 		}
+	}
+
+	// Overlapping HR-only AirPods recordings over the last 30 days (creates 3-way & 2-way overlaps)
+	for (const w of seededWorkouts) {
+		if (w.date < airpodsCutoffDate) continue;
+		if (w.type !== 'run' && w.type !== 'walk') continue;
+		const forceOverlap = flagshipDates.has(w.date);
+		if (!forceOverlap && rng3() >= 0.55) continue;
+
+		const startShiftSec = Math.round(3 + rng3() * 11);
+		const durDeltaSec = Math.round((rng3() - 0.5) * 20);
+		const startIso = new Date(Date.parse(w.startIso) + startShiftSec * 1000).toISOString().replace('.000Z', 'Z');
+		const durSec = Math.max(60, w.durationSec + durDeltaSec);
+		const avgHr = Math.round(w.avgHr + (rng3() - 0.45) * 6);
+		const maxHr = Math.min(198, Math.round(avgHr + 10 + rng3() * 11));
+		const id = `airpods:${w.id}`;
+
+		await db.execute(
+			`INSERT INTO workouts (id, source, type, date, start_time, duration_sec, distance_m, avg_hr, active_zone_minutes, avg_pace_sec_per_km, synced_at)
+			 VALUES (?, 'airpods', ?, ?, ?, ?, 0, ?, 0, NULL, ?)
+			 ON CONFLICT(id) DO UPDATE SET source='airpods', type=excluded.type, date=excluded.date, start_time=excluded.start_time, duration_sec=excluded.duration_sec, distance_m=0, avg_hr=excluded.avg_hr, active_zone_minutes=0, avg_pace_sec_per_km=NULL, synced_at=excluded.synced_at`,
+			[id, w.type, w.date, startIso, durSec, avgHr, nowIso]
+		);
+
+		const zShares =
+			w.type === 'run'
+				? avgHr >= 160
+					? [0.05, 0.16, 0.27, 0.37, 0.15]
+					: [0.09, 0.32, 0.42, 0.15, 0.02]
+				: [0.4, 0.39, 0.17, 0.04, 0.0];
+		const hrZones = {
+			z1_sec: Math.round(durSec * zShares[0]),
+			z2_sec: Math.round(durSec * zShares[1]),
+			z3_sec: Math.round(durSec * zShares[2]),
+			z4_sec: Math.round(durSec * zShares[3]),
+			z5_sec: Math.round(durSec * zShares[4])
+		};
+		const samples: Array<{ t: number; hr: number; pace_sec_per_km: null; elev_m: null; cadence: null }> = [];
+		const sampleCount = 36;
+		for (let k = 0; k < sampleCount; k++) {
+			const frac = k / (sampleCount - 1);
+			const t = Math.round(frac * durSec);
+			const warmup = Math.min(1, frac * 5);
+			const hr = Math.min(
+				maxHr,
+				Math.round(avgHr - 19 * (1 - warmup) + Math.sin(frac * Math.PI * 3 + 0.3) * 5 + (rng3() - 0.5) * 5 + frac * 7)
+			);
+			samples.push({ t, hr, pace_sec_per_km: null, elev_m: null, cadence: null });
+		}
+
+		await db.execute(
+			`INSERT INTO workout_details (workout_id, calories_kcal, elevation_m, avg_cadence, avg_stride_m, max_hr, hr_zones_json, splits_json, samples_json, synced_at)
+			 VALUES (?, NULL, NULL, NULL, NULL, ?, ?, NULL, ?, ?)
+			 ON CONFLICT(workout_id) DO UPDATE SET calories_kcal=NULL, elevation_m=NULL, avg_cadence=NULL, avg_stride_m=NULL, max_hr=excluded.max_hr, hr_zones_json=excluded.hr_zones_json, splits_json=NULL, samples_json=excluded.samples_json, synced_at=excluded.synced_at`,
+			[id, maxHr, JSON.stringify(hrZones), JSON.stringify(samples), nowIso]
+		);
+		workoutRows++;
 	}
 
 	await db.execute(

@@ -82,12 +82,14 @@ describe('topRoundedBarPath', () => {
 });
 
 describe('sourceChartColor', () => {
-	it('maps known sources to consistent theme tokens and cycles fallbacks', () => {
-		expect(sourceChartColor('apple')).toBe('var(--chart-5)');
+	it('maps known devices to consistent theme tokens and cycles unknown fallbacks', () => {
+		expect(sourceChartColor('apple-watch')).toBe('var(--chart-5)');
 		expect(sourceChartColor('fitbit')).toBe('var(--chart-2)');
-		expect(sourceChartColor('garmin', 0)).toBe('var(--chart-3)');
-		expect(sourceChartColor('strava', 1)).toBe('var(--chart-4)');
-		expect(sourceChartColor('coros', 5)).toBe('var(--chart-3)');
+		expect(sourceChartColor('airpods')).toBe('var(--chart-3)');
+		expect(sourceChartColor('oura')).toBe('var(--chart-4)');
+		expect(sourceChartColor('garmin')).toBe('var(--chart-1)');
+		expect(sourceChartColor('strava', 0)).toBe('var(--chart-4)');
+		expect(sourceChartColor('wahoo', 5)).toBe('var(--chart-4)');
 	});
 });
 

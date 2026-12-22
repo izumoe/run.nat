@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { chunkDateRanges, fetchDailyRollup, fetchExercises, healthFetchJson } from './health';
+import { chunkDateRanges, fetchDailyRollup, fetchExercises, fetchSleepSessions, healthFetchJson } from './health';
 
 describe('Google Health API v4', () => {
 	it('chunks ranges to 90-day limits', () => {
@@ -73,6 +73,47 @@ describe('Google Health API v4', () => {
 			active_zone_minutes: 34
 		});
 		expect('title' in list[0]).toBe(false);
+	});
+
+	it('detects non-Fitbit wearable device models on Google Health exercises and sleep', async () => {
+		const mockFetch: typeof fetch = async (input) => {
+			const url = String(input);
+			if (url.includes('/exercise/')) {
+				return new Response(
+					JSON.stringify({
+						reconciledDataPoints: [
+							{
+								dataPointName: 'users/1/dataTypes/exercise/dataPoints/pw-1',
+								dataSource: { device: { model: 'Google Pixel Watch 3' } },
+								exercise: {
+									exerciseType: 'RUNNING',
+									interval: { startTime: '2026-12-21T07:00:00Z', endTime: '2026-12-21T07:25:00Z' },
+									metricsSummary: { distanceMillimeters: '5000000', averageHeartRateBeatsPerMinute: 155 }
+								}
+							}
+						]
+					})
+				);
+			}
+			return new Response(
+				JSON.stringify({
+					reconciledDataPoints: [
+						{
+							dataPointName: 'users/1/dataTypes/sleep/dataPoints/slp-pw',
+							device: { model: 'Oura Ring Gen 4' },
+							sleep: {
+								interval: { startTime: '2026-12-20T23:00:00Z', endTime: '2026-12-21T07:00:00Z' },
+								summary: { minutesAsleep: 450, minutesAwake: 30, minutesInSleepPeriod: 480 }
+							}
+						}
+					]
+				})
+			);
+		};
+		const ex = await fetchExercises('tok', '2026-12-21', '2026-12-21', undefined, { fetchFn: mockFetch });
+		expect(ex[0].source).toBe('pixel-watch');
+		const sl = await fetchSleepSessions('tok', '2026-12-20', '2026-12-21', undefined, { fetchFn: mockFetch });
+		expect(sl[0].source).toBe('oura');
 	});
 
 	it('retries 429 and 503 with exponential backoff + jitter', async () => {

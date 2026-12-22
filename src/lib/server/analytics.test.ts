@@ -368,4 +368,62 @@ describe('granular health sync, ingest, analytics & private auth', () => {
 		expect(res.headers.get('cache-control')).toBe('private, no-store');
 		expect(res.headers.get('x-robots-tag')).toBe('noindex, nofollow');
 	});
+
+	it('returns 3-device workout siblings sorted by source and ranks vitals by device priority', async () => {
+		const db = makeMemoryDb();
+		await applySchema(db);
+
+		await applyIngest(
+			db,
+			parseIngestPayload({
+				days: [
+					{ device: 'Fitbit Charge 6', date: '2026-12-22', steps: 8000, resting_hr: 54, hrv_ms: 60.1 },
+					{ device: 'Oura Ring Gen 4', date: '2026-12-22', steps: 7800, resting_hr: 52, hrv_ms: 58.4 },
+					{ device: "Nat's Apple Watch Ultra 2", date: '2026-12-22', steps: 8500, resting_hr: 56, hrv_ms: 72.3 }
+				],
+				workouts: [
+					{
+						device: 'Fitbit Charge 6',
+						id: 'w-fb',
+						type: 'run',
+						start_time: '2026-12-22T08:00:05Z',
+						duration_sec: 1800,
+						distance_m: 5980,
+						avg_hr: 152,
+						active_zone_minutes: 31,
+						samples: [{ t: 0, hr: 132, pace_sec_per_km: 312, elev_m: 15, cadence: 170 }]
+					},
+					{
+						device: "Nat's Apple Watch Ultra 2",
+						id: 'w-aw',
+						type: 'run',
+						start_time: '2026-12-22T08:00:00Z',
+						duration_sec: 1796,
+						distance_m: 6010,
+						avg_hr: 155,
+						samples: [{ t: 0, hr: 135, pace_sec_per_km: 308, elev_m: 16, cadence: 174 }],
+						sensor_tracks: [
+							{
+								device: "Nat's AirPods Pro 3",
+								max_hr: 173,
+								samples: [{ t: 0, hr: 137 }]
+							}
+						]
+					}
+				]
+			})
+		);
+
+		const opts = { range: '30d' as const, source: 'all', unit: 'km' as const };
+		const daily = await getDailyAnalyticsSeries(db, opts);
+		// RHR averages across all 3 wearables (54, 52, 56 -> 54); HRV takes priority-3 apple-watch unblended
+		expect(daily.points[0]).toMatchObject({ steps: 8500, resting_hr: 54, hrv_ms: 72.3 });
+		expect(Object.keys(daily.vitalsBySource)).toEqual(['apple-watch', 'fitbit', 'oura']);
+
+		const detail = await getWorkoutByIdAnalytics(db, 'apple-watch:w-aw');
+		expect(detail?.workout.sources).toEqual(['airpods', 'apple-watch', 'fitbit']);
+		expect(detail?.siblings.map((s) => s.source)).toEqual(['airpods', 'fitbit']);
+		expect(detail?.siblings[0].samples).toHaveLength(1);
+		expect(detail?.siblings[1].samples).toHaveLength(1);
+	});
 });

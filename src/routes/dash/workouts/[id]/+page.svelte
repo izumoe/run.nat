@@ -6,6 +6,7 @@
 	import { Button } from '#lib/components/ui/button/index.js';
 	import * as Card from '#lib/components/ui/card/index.js';
 	import * as Table from '#lib/components/ui/table/index.js';
+	import { formatSourceLabel } from '#lib/sources';
 	import { fmtClock, fmtDist, fmtPace } from '#lib/stats';
 	import type { PageProps } from './$types';
 
@@ -71,7 +72,7 @@
 			.filter((tr) => !hiddenSources.includes(tr.source))
 			.map((tr) => ({
 				key: `hr-${tr.source}`,
-				label: hrTracks.length > 1 ? tr.source : 'HR',
+				label: hrTracks.length > 1 ? formatSourceLabel(tr.source) : 'HR',
 				color: tr.color,
 				values: tr.values,
 				tickFormat: (v: number) => String(Math.round(v)),
@@ -84,7 +85,7 @@
 			.filter((tr) => !hiddenSources.includes(tr.source))
 			.map((tr) => ({
 				key: `pace-${tr.source}`,
-				label: paceTracks.length > 1 ? tr.source : 'Pace',
+				label: paceTracks.length > 1 ? formatSourceLabel(tr.source) : 'Pace',
 				color: tr.color,
 				values: tr.values,
 				tickFormat: (v: number) => fmtPace(v, activeUnit),
@@ -125,7 +126,7 @@
 				<span>{data.workout.date}</span>
 				<Badge variant="secondary">{data.workout.type}</Badge>
 				{#each data.workout.sources as src}
-					<Badge variant="outline">{src}</Badge>
+					<Badge variant="outline">{formatSourceLabel(src)}</Badge>
 				{/each}
 			</h1>
 			<p class="mt-0.5 text-xs text-muted-foreground">
@@ -151,8 +152,8 @@
 			<Card.Content class="gap-1">
 				<p class="text-[11px] font-medium uppercase tracking-wider text-muted-foreground">Average Pace</p>
 				<p class="text-2xl font-bold tracking-tight tabular-nums">
-					{data.workout.distance_m >= 500 ? `${fmtPace(data.workout.avg_pace_sec_per_km, data.unit)}` : '—'}
-					<span class="text-sm font-medium text-muted-foreground">/{data.unit}</span>
+					{data.workout.distance_m >= 500 ? `${fmtPace(data.workout.avg_pace_sec_per_km, data.unit)}` : '—'}{#if data.workout.distance_m >= 500}
+						<span class="text-sm font-medium text-muted-foreground">/{data.unit}</span>{/if}
 				</p>
 				<p class="text-xs text-muted-foreground tabular-nums">
 					{#if data.details.avg_cadence}{data.details.avg_cadence} spm{/if}
@@ -191,7 +192,7 @@
 	</Card.Root>
 
 	{#if hrTracks.length > 0 || paceTracks.length > 0}
-		<section class="grid grid-cols-1 gap-4 lg:grid-cols-2">
+		<section class="grid grid-cols-1 gap-4 {hrTracks.length > 0 && paceTracks.length > 0 ? 'lg:grid-cols-2' : ''}">
 			{#if hrTracks.length > 0}
 				<Card.Root>
 					<Card.Header>
@@ -213,7 +214,7 @@
 												class="inline-block size-2 rounded-full"
 												style={!hiddenSources.includes(tr.source) ? `background:${tr.color};` : `border:1.5px solid ${tr.color};`}
 											></span>
-											<span>{tr.source}</span>
+											<span>{formatSourceLabel(tr.source)}</span>
 										</button>
 									{/each}
 								</div>
@@ -251,7 +252,7 @@
 												class="inline-block size-2 rounded-full"
 												style={!hiddenSources.includes(tr.source) ? `background:${tr.color};` : `border:1.5px solid ${tr.color};`}
 											></span>
-											<span>{tr.source}</span>
+											<span>{formatSourceLabel(tr.source)}</span>
 										</button>
 									{/each}
 								</div>
@@ -334,7 +335,7 @@
 					</Table.Header>
 					<Table.Body>
 						<Table.Row>
-							<Table.Cell><Badge variant="secondary">{data.workout.source}</Badge> <span class="ml-1 text-xs text-muted-foreground">(selected)</span></Table.Cell>
+							<Table.Cell><Badge variant="secondary">{formatSourceLabel(data.workout.source)}</Badge> <span class="ml-1 text-xs text-muted-foreground">(selected)</span></Table.Cell>
 							<Table.Cell class="text-right">{fmtDist(data.workout.distance_m, data.unit, 2)} {data.unit}</Table.Cell>
 							<Table.Cell class="text-right">{fmtClock(data.workout.duration_sec)}</Table.Cell>
 							<Table.Cell class="text-right">{fmtPace(data.workout.avg_pace_sec_per_km, data.unit)}</Table.Cell>
@@ -347,7 +348,7 @@
 							<Table.Row>
 								<Table.Cell>
 									<a href="/dash/workouts/{encodeURIComponent(sib.id)}" class="no-underline hover:underline">
-										<Badge variant="outline">{sib.source}</Badge>
+										<Badge variant="outline">{formatSourceLabel(sib.source)}</Badge>
 									</a>
 								</Table.Cell>
 								<Table.Cell class="text-right">{fmtDist(sib.distance_m, data.unit, 2)} {data.unit}</Table.Cell>

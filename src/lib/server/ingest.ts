@@ -1,3 +1,4 @@
+import { normalizeDeviceSource } from '#lib/sources';
 import type {
 	DailyActivityRow,
 	DailyVitalsRow,
@@ -25,6 +26,7 @@ export class IngestValidationError extends Error {
 }
 
 export interface IngestDayInput {
+	source?: string;
 	date: string;
 	steps?: number;
 	distance_m?: number;
@@ -34,6 +36,7 @@ export interface IngestDayInput {
 }
 
 export interface IngestVitalsInput {
+	source?: string;
 	date: string;
 	resting_hr?: number | null;
 	hrv_ms?: number | null;
@@ -46,6 +49,7 @@ export interface IngestVitalsInput {
 }
 
 export interface IngestSleepInput {
+	source?: string;
 	id: string;
 	date: string;
 	start_time: string;
@@ -72,6 +76,7 @@ export interface IngestWorkoutDetailInput {
 }
 
 export interface IngestWorkoutInput {
+	source?: string;
 	id: string;
 	type: string;
 	date: string;
@@ -178,6 +183,16 @@ export function sanitizeSource(raw: unknown, fallback = 'apple'): string {
 	return fb && fb !== 'all' ? fb : 'apple';
 }
 
+function resolveItemSource(raw: Record<string, unknown>, defaultSource: string): string {
+	const explicit =
+		typeof raw.device === 'string' && raw.device.trim()
+			? raw.device
+			: typeof raw.source === 'string' && raw.source.trim()
+				? raw.source
+				: undefined;
+	return explicit !== undefined ? normalizeDeviceSource(explicit, defaultSource) : defaultSource;
+}
+
 function buildNamespacedId(source: string, fallbackPrefix: string, startTime: string, rawId: unknown): string {
 	const prefix = `${source}:`;
 	if (typeof rawId === 'string' && rawId.trim()) {
@@ -263,7 +278,7 @@ function normalizeSleepStage(raw: unknown): SleepStageType | null {
 	return null;
 }
 
-function parseNativeDay(raw: unknown, index: number): { day: IngestDayInput | null; vital: IngestVitalsInput | null } {
+function parseNativeDay(raw: unknown, defaultSource: string, index: number): { day: IngestDayInput | null; vital: IngestVitalsInput | null } {
 	if (!isRecord(raw)) {
 		throw new IngestValidationError(`days[${index}] must be an object.`);
 	}
@@ -272,7 +287,8 @@ function parseNativeDay(raw: unknown, index: number): { day: IngestDayInput | nu
 		throw new IngestValidationError(`days[${index}].date must be YYYY-MM-DD.`);
 	}
 
-	const day: IngestDayInput = { date };
+	const itemSource = resolveItemSource(raw, defaultSource);
+	const day: IngestDayInput = itemSource !== defaultSource ? { source: itemSource, date } : { date };
 	let hasDayField = false;
 
 	const steps = toFiniteNumber(raw.steps);
@@ -301,13 +317,18 @@ function parseNativeDay(raw: unknown, index: number): { day: IngestDayInput | nu
 	}
 
 	const vitalFields = extractVitalsFields(raw);
+	const vital: IngestVitalsInput | null = vitalFields
+		? itemSource !== defaultSource
+			? { source: itemSource, date, ...vitalFields }
+			: { date, ...vitalFields }
+		: null;
 	return {
 		day: hasDayField ? day : null,
-		vital: vitalFields ? { date, ...vitalFields } : null
+		vital
 	};
 }
 
-function parseNativeVital(raw: unknown, index: number): IngestVitalsInput {
+function parseNativeVital(raw: unknown, defaultSource: string, index: number): IngestVitalsInput {
 	if (!isRecord(raw)) {
 		throw new IngestValidationError(`vitals[${index}] must be an object.`);
 	}
@@ -319,7 +340,8 @@ function parseNativeVital(raw: unknown, index: number): IngestVitalsInput {
 	if (!fields) {
 		throw new IngestValidationError(`vitals[${index}] must include at least one vital metric.`);
 	}
-	return { date, ...fields };
+	const itemSource = resolveItemSource(raw, defaultSource);
+	return itemSource !== defaultSource ? { source: itemSource, date, ...fields } : { date, ...fields };
 }
 
 function parseDurationField(raw: Record<string, unknown>, secKey: string, minKey: string): number {
@@ -330,7 +352,7 @@ function parseDurationField(raw: Record<string, unknown>, secKey: string, minKey
 	return 0;
 }
 
-function parseNativeSleep(raw: unknown, source: string, index: number): IngestSleepInput {
+function parseNativeSleep(raw: unknown, defaultSource: string, index: number): IngestSleepInput {
 	if (!isRecord(raw)) {
 		throw new IngestValidationError(`sleep[${index}] must be an object.`);
 	}
@@ -404,8 +426,9 @@ function parseNativeSleep(raw: unknown, source: string, index: number): IngestSl
 				? Math.max(0, Math.min(100, Math.round((durationSec / inBedSec) * 100)))
 				: null;
 
-	return {
-		id: buildNamespacedId(source, 'sleep', startTime, raw.id),
+	const itemSource = resolveItemSource(raw, defaultSource);
+	const parsed: IngestSleepInput = {
+		id: buildNamespacedId(itemSource, 'sleep', startTime, raw.id),
 		date: rawDate,
 		start_time: startTime,
 		end_time: endTime,
@@ -418,6 +441,8 @@ function parseNativeSleep(raw: unknown, source: string, index: number): IngestSl
 		efficiency_pct: efficiencyPct,
 		stages: stages.length > 0 ? stages : null
 	};
+	if (itemSource !== defaultSource) parsed.source = itemSource;
+	return parsed;
 }
 
 function parseWorkoutDetail(raw: Record<string, unknown>): IngestWorkoutDetailInput | undefined {
@@ -504,7 +529,7 @@ function parseWorkoutDetail(raw: Record<string, unknown>): IngestWorkoutDetailIn
 	return hasAny ? detail : undefined;
 }
 
-function parseNativeWorkout(raw: unknown, source: string, index: number): IngestWorkoutInput {
+function parseNativeWorkout(raw: unknown, defaultSource: string, index: number): IngestWorkoutInput[] {
 	if (!isRecord(raw)) {
 		throw new IngestValidationError(`workouts[${index}] must be an object.`);
 	}
@@ -552,8 +577,9 @@ function parseNativeWorkout(raw: unknown, source: string, index: number): Ingest
 				? Math.round(dur / (distanceM / METERS_PER_KM))
 				: null;
 
-	return {
-		id: buildNamespacedId(source, type, startTime, raw.id),
+	const primarySource = resolveItemSource(raw, defaultSource);
+	const primary: IngestWorkoutInput = {
+		id: buildNamespacedId(primarySource, type, startTime, raw.id),
 		type,
 		date: rawDate,
 		start_time: startTime,
@@ -564,32 +590,72 @@ function parseNativeWorkout(raw: unknown, source: string, index: number): Ingest
 		avg_pace_sec_per_km: avgPace,
 		detail: parseWorkoutDetail(raw)
 	};
+	if (primarySource !== defaultSource) primary.source = primarySource;
+
+	const out: IngestWorkoutInput[] = [primary];
+
+	if (Array.isArray(raw.sensor_tracks)) {
+		for (const tr of raw.sensor_tracks) {
+			if (!isRecord(tr)) continue;
+			const trSource = resolveItemSource(tr, primarySource);
+			if (trSource === primarySource) continue;
+			const trDetail = parseWorkoutDetail(tr);
+			const explicitTrHr = toFiniteNumber(tr.avg_hr);
+			const sampleHrs = (trDetail?.samples ?? [])
+				.map((s) => s.hr)
+				.filter((v): v is number => typeof v === 'number' && Number.isFinite(v) && v > 0);
+			const trAvgHr =
+				explicitTrHr !== undefined && explicitTrHr > 0
+					? Math.round(explicitTrHr)
+					: sampleHrs.length > 0
+						? Math.round(sampleHrs.reduce((a, b) => a + b, 0) / sampleHrs.length)
+						: null;
+			out.push({
+				source: trSource,
+				id: buildNamespacedId(trSource, type, startTime, tr.id ?? raw.id),
+				type,
+				date: rawDate,
+				start_time: startTime,
+				duration_sec: dur,
+				distance_m: 0,
+				avg_hr: trAvgHr,
+				active_zone_minutes: 0,
+				avg_pace_sec_per_km: null,
+				detail: trDetail
+			});
+		}
+	}
+
+	return out;
 }
 
-function parseHealthAutoExport(body: Record<string, unknown>, source: string): ParsedIngest {
+function parseHealthAutoExport(body: Record<string, unknown>, defaultSource: string): ParsedIngest {
 	const data = body.data as Record<string, unknown>;
 	const dayMap = new Map<string, IngestDayInput>();
 	const vitalMap = new Map<string, IngestVitalsInput>();
 	const sleep: IngestSleepInput[] = [];
-	const basalByDate = new Map<string, number>();
+	const basalByKey = new Map<string, number>();
 	const rhrAcc = new Map<string, number[]>();
 	const hrvAcc = new Map<string, number[]>();
 	const spo2Acc = new Map<string, number[]>();
 	const respAcc = new Map<string, number[]>();
 
-	const ensureDay = (date: string): IngestDayInput => {
-		let d = dayMap.get(date);
+	const keyOf = (src: string, date: string) => `${src}\0${date}`;
+	const ensureDay = (src: string, date: string): IngestDayInput => {
+		const k = keyOf(src, date);
+		let d = dayMap.get(k);
 		if (!d) {
-			d = { date };
-			dayMap.set(date, d);
+			d = src !== defaultSource ? { source: src, date } : { date };
+			dayMap.set(k, d);
 		}
 		return d;
 	};
-	const ensureVital = (date: string): IngestVitalsInput => {
-		let v = vitalMap.get(date);
+	const ensureVital = (src: string, date: string): IngestVitalsInput => {
+		const k = keyOf(src, date);
+		let v = vitalMap.get(k);
 		if (!v) {
-			v = { date };
-			vitalMap.set(date, v);
+			v = src !== defaultSource ? { source: src, date } : { date };
+			vitalMap.set(k, v);
 		}
 		return v;
 	};
@@ -627,8 +693,9 @@ function parseHealthAutoExport(body: Record<string, unknown>, source: string): P
 						toFiniteNumber(sample.inBed) !== undefined
 							? Math.round(toFiniteNumber(sample.inBed)! * hrs)
 							: Math.max(totalAsleep + awakeSec, Math.round((Date.parse(endTime) - Date.parse(startTime)) / 1000));
-					sleep.push({
-						id: buildNamespacedId(source, 'sleep', startTime, sample.id),
+					const itemSource = resolveItemSource(sample, defaultSource);
+					const entry: IngestSleepInput = {
+						id: buildNamespacedId(itemSource, 'sleep', startTime, sample.id),
 						date,
 						start_time: startTime,
 						end_time: endTime,
@@ -640,7 +707,9 @@ function parseHealthAutoExport(body: Record<string, unknown>, source: string): P
 						awake_sec: Math.max(0, awakeSec),
 						efficiency_pct: inBedSec > 0 ? Math.max(0, Math.min(100, Math.round((totalAsleep / inBedSec) * 100))) : null,
 						stages: null
-					});
+					};
+					if (itemSource !== defaultSource) entry.source = itemSource;
+					sleep.push(entry);
 				}
 				continue;
 			}
@@ -651,57 +720,76 @@ function parseHealthAutoExport(body: Record<string, unknown>, source: string): P
 				if (!ISO_DATE_RE.test(dateStr)) continue;
 				const qty = toFiniteNumber(sample.qty ?? sample.value);
 				if (qty === undefined) continue;
+				const itemSource = resolveItemSource(sample, defaultSource);
+				const k = keyOf(itemSource, dateStr);
 
 				if (name === 'step_count' || name === 'steps') {
-					const d = ensureDay(dateStr);
+					const d = ensureDay(itemSource, dateStr);
 					d.steps = Math.max(0, Math.round((d.steps ?? 0) + qty));
 				} else if (name === 'walking_running_distance' || name === 'distance_walking_running' || name === 'distance') {
-					const d = ensureDay(dateStr);
+					const d = ensureDay(itemSource, dateStr);
 					d.distance_m = Math.max(0, Math.round(((d.distance_m ?? 0) + distanceToMeters(qty, metricUnits)) * 100) / 100);
 				} else if (name === 'flights_climbed' || name === 'floors') {
-					const d = ensureDay(dateStr);
+					const d = ensureDay(itemSource, dateStr);
 					d.floors = Math.max(0, Math.round(((d.floors ?? 0) + qty) * 10) / 10);
 				} else if (name === 'apple_exercise_time' || name === 'exercise_time' || name === 'active_zone_minutes') {
-					const d = ensureDay(dateStr);
+					const d = ensureDay(itemSource, dateStr);
 					const mins = durationToSeconds(qty, metricUnits ?? 'min') / 60;
 					d.active_zone_minutes = Math.max(0, Math.round((d.active_zone_minutes ?? 0) + mins));
 				} else if (name === 'resting_heart_rate') {
-					const list = rhrAcc.get(dateStr) ?? [];
+					const list = rhrAcc.get(k) ?? [];
 					list.push(qty);
-					rhrAcc.set(dateStr, list);
+					rhrAcc.set(k, list);
 				} else if (name === 'heart_rate_variability') {
-					const list = hrvAcc.get(dateStr) ?? [];
+					const list = hrvAcc.get(k) ?? [];
 					list.push(qty);
-					hrvAcc.set(dateStr, list);
+					hrvAcc.set(k, list);
 				} else if (name === 'blood_oxygen_saturation' || name === 'oxygen_saturation') {
 					const pct = qty <= 1 ? qty * 100 : qty;
-					const list = spo2Acc.get(dateStr) ?? [];
+					const list = spo2Acc.get(k) ?? [];
 					list.push(pct);
-					spo2Acc.set(dateStr, list);
+					spo2Acc.set(k, list);
 				} else if (name === 'vo2_max') {
-					ensureVital(dateStr).vo2_max = Math.round(qty * 10) / 10;
+					ensureVital(itemSource, dateStr).vo2_max = Math.round(qty * 10) / 10;
 				} else if (name === 'respiratory_rate') {
-					const list = respAcc.get(dateStr) ?? [];
+					const list = respAcc.get(k) ?? [];
 					list.push(qty);
-					respAcc.set(dateStr, list);
+					respAcc.set(k, list);
 				} else if (name === 'active_energy') {
-					const v = ensureVital(dateStr);
+					const v = ensureVital(itemSource, dateStr);
 					v.active_kcal = Math.max(0, Math.round((v.active_kcal ?? 0) + energyToKcal(qty, metricUnits)));
 				} else if (name === 'basal_energy_burned') {
-					basalByDate.set(dateStr, (basalByDate.get(dateStr) ?? 0) + energyToKcal(qty, metricUnits));
+					basalByKey.set(k, (basalByKey.get(k) ?? 0) + energyToKcal(qty, metricUnits));
 				} else if (name === 'weight_body_mass' || name === 'body_mass') {
-					ensureVital(dateStr).weight_kg = Math.round(weightToKg(qty, metricUnits) * 100) / 100;
+					ensureVital(itemSource, dateStr).weight_kg = Math.round(weightToKg(qty, metricUnits) * 100) / 100;
 				}
 			}
 		}
 	}
 
-	for (const [date, list] of rhrAcc.entries()) ensureVital(date).resting_hr = Math.round(avgList(list));
-	for (const [date, list] of hrvAcc.entries()) ensureVital(date).hrv_ms = Math.round(avgList(list) * 10) / 10;
-	for (const [date, list] of spo2Acc.entries()) ensureVital(date).spo2_pct = Math.round(avgList(list) * 10) / 10;
-	for (const [date, list] of respAcc.entries()) ensureVital(date).respiratory_rate = Math.round(avgList(list) * 10) / 10;
-	for (const [date, basal] of basalByDate.entries()) {
-		const v = ensureVital(date);
+	const splitKey = (k: string): [string, string] => {
+		const sep = k.indexOf('\0');
+		return [k.slice(0, sep), k.slice(sep + 1)];
+	};
+	for (const [k, list] of rhrAcc.entries()) {
+		const [src, date] = splitKey(k);
+		ensureVital(src, date).resting_hr = Math.round(avgList(list));
+	}
+	for (const [k, list] of hrvAcc.entries()) {
+		const [src, date] = splitKey(k);
+		ensureVital(src, date).hrv_ms = Math.round(avgList(list) * 10) / 10;
+	}
+	for (const [k, list] of spo2Acc.entries()) {
+		const [src, date] = splitKey(k);
+		ensureVital(src, date).spo2_pct = Math.round(avgList(list) * 10) / 10;
+	}
+	for (const [k, list] of respAcc.entries()) {
+		const [src, date] = splitKey(k);
+		ensureVital(src, date).respiratory_rate = Math.round(avgList(list) * 10) / 10;
+	}
+	for (const [k, basal] of basalByKey.entries()) {
+		const [src, date] = splitKey(k);
+		const v = ensureVital(src, date);
 		v.total_kcal = Math.round((v.active_kcal ?? 0) + basal);
 	}
 
@@ -719,6 +807,7 @@ function parseHealthAutoExport(body: Record<string, unknown>, source: string): P
 			if (!ISO_DATE_RE.test(date)) continue;
 
 			const type = normalizeWorkoutType(typeof w.name === 'string' ? w.name : typeof w.type === 'string' ? w.type : 'act');
+			const workoutSource = resolveItemSource(w, defaultSource);
 
 			let durationSec = 0;
 			const durQty = quantityToNumber(w.duration);
@@ -743,15 +832,41 @@ function parseHealthAutoExport(body: Record<string, unknown>, source: string): P
 			else if (nestedAvg && nestedAvg.value > 0) avgHr = Math.round(nestedAvg.value);
 			if (nestedMax && nestedMax.value > 0) maxHr = Math.round(nestedMax.value);
 
+			const hrBuckets = new Map<string, { avgs: number[]; maxes: number[]; samples: WorkoutSample[] }>();
 			if (Array.isArray(w.heartRateData)) {
-				const avgs = w.heartRateData
-					.map((pt) => (isRecord(pt) ? toFiniteNumber(pt.Avg ?? pt.avg ?? pt.qty ?? pt.value) : undefined))
-					.filter((v): v is number => v !== undefined && v > 0);
-				const maxes = w.heartRateData
-					.map((pt) => (isRecord(pt) ? toFiniteNumber(pt.Max ?? pt.max) : undefined))
-					.filter((v): v is number => v !== undefined && v > 0);
-				if (avgHr === null && avgs.length > 0) avgHr = Math.round(avgList(avgs));
-				if (maxHr === null && maxes.length > 0) maxHr = Math.round(Math.max(...maxes));
+				for (const pt of w.heartRateData) {
+					if (!isRecord(pt)) continue;
+					const ptSrc = resolveItemSource(pt, workoutSource);
+					let bucket = hrBuckets.get(ptSrc);
+					if (!bucket) {
+						bucket = { avgs: [], maxes: [], samples: [] };
+						hrBuckets.set(ptSrc, bucket);
+					}
+					const avgVal = toFiniteNumber(pt.Avg ?? pt.avg ?? pt.qty ?? pt.value);
+					const maxVal = toFiniteNumber(pt.Max ?? pt.max);
+					if (avgVal !== undefined && avgVal > 0) bucket.avgs.push(avgVal);
+					if (maxVal !== undefined && maxVal > 0) bucket.maxes.push(maxVal);
+					if (typeof pt.date === 'string' && pt.date.trim() && avgVal !== undefined && avgVal > 0) {
+						const ptMs = Date.parse(normalizeTimestamp(pt.date));
+						if (Number.isFinite(ptMs)) {
+							bucket.samples.push({
+								t: Math.max(0, Math.round((ptMs - startMs) / 1000)),
+								hr: Math.round(avgVal),
+								pace_sec_per_km: null,
+								elev_m: null,
+								cadence: null
+							});
+						}
+					}
+				}
+			}
+
+			const primaryBucket = hrBuckets.get(workoutSource);
+			if (primaryBucket) {
+				if (avgHr === null && primaryBucket.avgs.length > 0) avgHr = Math.round(avgList(primaryBucket.avgs));
+				if (maxHr === null && primaryBucket.maxes.length > 0) maxHr = Math.round(Math.max(...primaryBucket.maxes));
+			} else if (hrBuckets.size > 0 && avgHr === null) {
+				// Keep workout avgHr null when HR points belong exclusively to secondary sensors
 			}
 
 			const energyQty = quantityToNumber(w.activeEnergyBurned ?? w.activeEnergy);
@@ -770,12 +885,16 @@ function parseHealthAutoExport(body: Record<string, unknown>, source: string): P
 				detail.max_hr = maxHr;
 				hasDetail = true;
 			}
+			if (primaryBucket && primaryBucket.samples.length > 0) {
+				detail.samples = primaryBucket.samples.sort((a, b) => a.t - b.t).slice(0, 300);
+				hasDetail = true;
+			}
 
 			const avgPace =
 				distanceM >= 100 && durationSec > 0 ? Math.round(durationSec / (distanceM / METERS_PER_KM)) : null;
 
-			workouts.push({
-				id: buildNamespacedId(source, type, startTime, w.id),
+			const primaryWorkout: IngestWorkoutInput = {
+				id: buildNamespacedId(workoutSource, type, startTime, w.id),
 				type,
 				date,
 				start_time: startTime,
@@ -785,7 +904,43 @@ function parseHealthAutoExport(body: Record<string, unknown>, source: string): P
 				active_zone_minutes: 0,
 				avg_pace_sec_per_km: avgPace,
 				detail: hasDetail ? detail : undefined
-			});
+			};
+			if (workoutSource !== defaultSource) primaryWorkout.source = workoutSource;
+			workouts.push(primaryWorkout);
+
+			for (const [secSrc, bucket] of hrBuckets.entries()) {
+				if (secSrc === workoutSource) continue;
+				const secAvg = bucket.avgs.length > 0 ? Math.round(avgList(bucket.avgs)) : null;
+				const secMax =
+					bucket.maxes.length > 0
+						? Math.round(Math.max(...bucket.maxes))
+						: bucket.avgs.length > 0
+							? Math.round(Math.max(...bucket.avgs))
+							: null;
+				const secDetail: IngestWorkoutDetailInput = {};
+				let hasSecDetail = false;
+				if (secMax !== null) {
+					secDetail.max_hr = secMax;
+					hasSecDetail = true;
+				}
+				if (bucket.samples.length > 0) {
+					secDetail.samples = bucket.samples.sort((a, b) => a.t - b.t).slice(0, 300);
+					hasSecDetail = true;
+				}
+				workouts.push({
+					source: secSrc,
+					id: buildNamespacedId(secSrc, type, startTime, w.id),
+					type,
+					date,
+					start_time: startTime,
+					duration_sec: durationSec,
+					distance_m: 0,
+					avg_hr: secAvg,
+					active_zone_minutes: 0,
+					avg_pace_sec_per_km: null,
+					detail: hasSecDetail ? secDetail : undefined
+				});
+			}
 		}
 	}
 
@@ -795,14 +950,19 @@ function parseHealthAutoExport(body: Record<string, unknown>, source: string): P
 		throw new IngestValidationError('No supported metrics, sleep, or workouts found in Health Auto Export payload.');
 	}
 
-	return { source, days, vitals, sleep, workouts };
+	return { source: defaultSource, days, vitals, sleep, workouts };
 }
 
 export function parseIngestPayload(body: unknown, sourceOverride?: string): ParsedIngest {
 	if (!isRecord(body)) {
 		throw new IngestValidationError('Request body must be a JSON object.');
 	}
-	const source = sanitizeSource(sourceOverride ?? body.source, 'apple');
+	const source =
+		typeof sourceOverride === 'string' && sourceOverride.trim()
+			? normalizeDeviceSource(sourceOverride, 'apple')
+			: typeof body.device === 'string' && body.device.trim()
+				? normalizeDeviceSource(body.device, 'apple')
+				: normalizeDeviceSource(body.source, 'apple');
 
 	if (isRecord(body.data) && (Array.isArray(body.data.metrics) || Array.isArray(body.data.workouts))) {
 		return parseHealthAutoExport(body, source);
@@ -828,13 +988,13 @@ export function parseIngestPayload(body: unknown, sourceOverride?: string): Pars
 	const days: IngestDayInput[] = [];
 	const vitals: IngestVitalsInput[] = [];
 	rawDays.forEach((d, i) => {
-		const res = parseNativeDay(d, i);
+		const res = parseNativeDay(d, source, i);
 		if (res.day) days.push(res.day);
 		if (res.vital) vitals.push(res.vital);
 	});
-	rawVitals.forEach((v, i) => vitals.push(parseNativeVital(v, i)));
+	rawVitals.forEach((v, i) => vitals.push(parseNativeVital(v, source, i)));
 	const sleep = rawSleep.map((s, i) => parseNativeSleep(s, source, i));
-	const workouts = rawWorkouts.map((w, i) => parseNativeWorkout(w, source, i));
+	const workouts = rawWorkouts.flatMap((w, i) => parseNativeWorkout(w, source, i));
 
 	if (days.length === 0 && vitals.length === 0 && sleep.length === 0 && workouts.length === 0) {
 		throw new IngestValidationError('Payload must include at least one day, vital, sleep, or workout entry.');
@@ -848,17 +1008,21 @@ export async function applyIngest(
 	payload: ParsedIngest
 ): Promise<{
 	source: string;
+	sources: string[];
 	daysIngested: number;
 	workoutsIngested: number;
 	vitalsIngested: number;
 	sleepIngested: number;
 }> {
 	const nowIso = new Date().toISOString();
+	const usedSources = new Set<string>();
 
 	for (const d of payload.days) {
+		const src = d.source ?? payload.source;
+		usedSources.add(src);
 		const existingRows = await db.query<DailyActivityRow>(
 			'SELECT source, date, steps, distance_m, floors, active_zone_minutes, worn, synced_at FROM daily_activity WHERE source = ? AND date = ? LIMIT 1',
-			[payload.source, d.date]
+			[src, d.date]
 		);
 		const existing = existingRows[0];
 
@@ -883,14 +1047,16 @@ export async function applyIngest(
 			   active_zone_minutes = excluded.active_zone_minutes,
 			   worn = excluded.worn,
 			   synced_at = excluded.synced_at`,
-			[payload.source, d.date, steps, distanceM, floors, azm, worn, nowIso]
+			[src, d.date, steps, distanceM, floors, azm, worn, nowIso]
 		);
 	}
 
 	for (const v of payload.vitals) {
+		const src = v.source ?? payload.source;
+		usedSources.add(src);
 		const existingRows = await db.query<DailyVitalsRow>(
 			'SELECT source, date, resting_hr, hrv_ms, spo2_pct, vo2_max, respiratory_rate, active_kcal, total_kcal, weight_kg, synced_at FROM daily_vitals WHERE source = ? AND date = ? LIMIT 1',
-			[payload.source, v.date]
+			[src, v.date]
 		);
 		const existing = existingRows[0];
 		await db.execute(
@@ -907,7 +1073,7 @@ export async function applyIngest(
 			   weight_kg = excluded.weight_kg,
 			   synced_at = excluded.synced_at`,
 			[
-				payload.source,
+				src,
 				v.date,
 				v.resting_hr !== undefined ? v.resting_hr : (existing?.resting_hr ?? null),
 				v.hrv_ms !== undefined ? v.hrv_ms : (existing?.hrv_ms ?? null),
@@ -923,6 +1089,8 @@ export async function applyIngest(
 	}
 
 	for (const s of payload.sleep) {
+		const src = s.source ?? payload.source;
+		usedSources.add(src);
 		await db.execute(
 			`INSERT INTO sleep_sessions (id, source, date, start_time, end_time, duration_sec, in_bed_sec, deep_sec, rem_sec, light_sec, awake_sec, efficiency_pct, stages_json, synced_at)
 			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
@@ -942,7 +1110,7 @@ export async function applyIngest(
 			   synced_at = excluded.synced_at`,
 			[
 				s.id,
-				payload.source,
+				src,
 				s.date,
 				s.start_time,
 				s.end_time,
@@ -960,6 +1128,8 @@ export async function applyIngest(
 	}
 
 	for (const w of payload.workouts) {
+		const src = w.source ?? payload.source;
+		usedSources.add(src);
 		await db.execute(
 			`INSERT INTO workouts (id, source, type, date, start_time, duration_sec, distance_m, avg_hr, active_zone_minutes, avg_pace_sec_per_km, synced_at)
 			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
@@ -976,7 +1146,7 @@ export async function applyIngest(
 			   synced_at = excluded.synced_at`,
 			[
 				w.id,
-				payload.source,
+				src,
 				w.type,
 				w.date,
 				w.start_time,
@@ -1024,6 +1194,8 @@ export async function applyIngest(
 		}
 	}
 
+	if (usedSources.size === 0) usedSources.add(payload.source);
+
 	await db.execute(
 		'INSERT INTO kv (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at',
 		['last_ingest_at', nowIso, nowIso]
@@ -1035,6 +1207,7 @@ export async function applyIngest(
 
 	return {
 		source: payload.source,
+		sources: [...usedSources].sort(),
 		daysIngested: payload.days.length,
 		workoutsIngested: payload.workouts.length,
 		vitalsIngested: payload.vitals.length,

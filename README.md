@@ -50,19 +50,26 @@ Google shut down the legacy Fitbit Web API on November 2, 2026.
 Push workouts, daily totals, vitals, and sleep from **Apple Shortcuts**, a **SwiftUI** app, or **Health Auto Export JSON v2** without writing back to Google Health:
 
 - Set `INGEST_SECRET` in env and send `Authorization: Bearer <INGEST_SECRET>` (or `X-API-Key: <INGEST_SECRET>`).
-- Pass `source` in the JSON body or `?source=apple` (default `apple`). Sources are stored independently in `daily_activity`, `daily_vitals`, `sleep_sessions`, and `workouts` — wearing both Apple Watch and Fitbit preserves both records.
-- On `/` and `/plain`, multiple sources are merged automatically (`max` daily totals, cross-source workout deduplication with missing-field backfill) with compact source tags (`apple`, `fitbit`, `apple+fitbit`) and a `?source=` filter once >1 source exists.
+- Pass `device` or `source` at the top level or per item (normalized into slugs like `apple-watch`, `airpods`, `fitbit`, `oura`, `garmin`, `pixel-watch`). Sources are stored independently in `daily_activity`, `daily_vitals`, `sleep_sessions`, and `workouts` — wearing Watch + AirPods + Fitbit preserves all three records individually.
+- On `/` and `/plain`, multiple devices are merged automatically (`max` daily totals, cross-device workout deduplication with missing-field backfill) with compact tags (`airpods+apple-watch+fitbit`) and a `?source=` filter once >1 device exists.
 
 ```json
 {
-  "source": "apple",
-  "day": { "date": "2026-12-21", "steps": 9420, "distance_km": 7.1, "floors": 12, "exercise_minutes": 45, "resting_hr": 54, "hrv_ms": 66.2 },
-  "sleep": { "start_time": "2026-12-20T23:10:00Z", "end_time": "2026-12-21T07:10:00Z", "deep_min": 80, "rem_min": 110, "light_min": 260, "awake_min": 30 },
-  "workout": { "type": "run", "start_time": "2026-12-21T07:30:00Z", "duration_min": 30, "distance_km": 6, "avg_hr": 158, "max_hr": 176, "elevation_m": 45, "calories_kcal": 440 }
+  "device": "Apple Watch Ultra 2",
+  "day": { "date": "2026-12-22", "steps": 9420, "distance_km": 7.1, "floors": 12, "exercise_minutes": 45, "resting_hr": 54, "hrv_ms": 66.2 },
+  "sleep": { "device": "Oura Ring Gen 4", "start_time": "2026-12-21T23:10:00Z", "end_time": "2026-12-22T07:10:00Z", "deep_min": 80, "rem_min": 110, "light_min": 260, "awake_min": 30 },
+  "workout": {
+    "type": "run",
+    "start_time": "2026-12-22T07:30:00Z",
+    "duration_min": 30,
+    "distance_km": 6,
+    "avg_hr": 158,
+    "sensor_tracks": [{ "device": "AirPods Pro 3", "max_hr": 173, "samples": [{ "t": 0, "hr": 134 }] }]
+  }
 }
 ```
 
-Use arrays (`days`, `vitals`, `sleeps`, `workouts`) for batch uploads, or send a Health Auto Export JSON v2 payload directly (`data.metrics` / `data.workouts`). Partial `day` / `vitals` updates preserve omitted fields for that `(source, date)`.
+Use arrays (`days`, `vitals`, `sleeps`, `workouts`) for batch uploads, or send a Health Auto Export JSON v2 payload directly (`data.metrics` / `data.workouts`) — per-sample `source` fields automatically split metrics, sleep, and workout `heartRateData` into separate device records. Partial `day` / `vitals` updates preserve omitted fields for that `(source, date)`.
 
 ## Deployment
 

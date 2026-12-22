@@ -222,4 +222,131 @@ describe('multi-source ingest & migration', () => {
 		const both = await db.query<DailyActivityRow>('SELECT source, date, steps FROM daily_activity ORDER BY source ASC');
 		expect(both).toHaveLength(2);
 	});
+
+	it('splits multi-device native batches and sensor_tracks into individual device rows', async () => {
+		const db = makeMemoryDb();
+		await applySchema(db);
+
+		const parsed = parseIngestPayload({
+			days: [
+				{ device: "Nat's Apple Watch Ultra 2", date: '2026-12-22', steps: 9800, resting_hr: 54 },
+				{ device: 'Oura Ring Gen 4', date: '2026-12-22', steps: 9200, hrv_ms: 61.5 }
+			],
+			sleeps: [
+				{
+					device: 'Oura Ring Gen 4',
+					start_time: '2026-12-21T23:00:00Z',
+					end_time: '2026-12-22T07:00:00Z',
+					deep_min: 90,
+					rem_min: 110,
+					light_min: 250,
+					awake_min: 30
+				}
+			],
+			workouts: [
+				{
+					device: "Nat's Apple Watch Ultra 2",
+					id: 'run-1',
+					type: 'run',
+					start_time: '2026-12-22T08:00:00Z',
+					duration_sec: 1800,
+					distance_km: 6,
+					avg_hr: 156,
+					sensor_tracks: [
+						{
+							device: "Nat's AirPods Pro 3",
+							max_hr: 171,
+							samples: [
+								{ t: 0, hr: 132 },
+								{ t: 900, hr: 158 },
+								{ t: 1800, hr: 164 }
+							]
+						}
+					]
+				}
+			]
+		});
+
+		const res = await applyIngest(db, parsed);
+		expect(res.sources).toEqual(['airpods', 'apple-watch', 'oura']);
+		expect(res.workoutsIngested).toBe(2);
+
+		const days = await db.query<DailyActivityRow>('SELECT source, date, steps FROM daily_activity ORDER BY source ASC');
+		expect(days).toEqual([
+			{ source: 'apple-watch', date: '2026-12-22', steps: 9800 },
+			{ source: 'oura', date: '2026-12-22', steps: 9200 }
+		]);
+
+		const workouts = await db.query<WorkoutRow>('SELECT id, source, distance_m, avg_hr, avg_pace_sec_per_km FROM workouts ORDER BY source ASC');
+		expect(workouts).toEqual([
+			{ id: 'airpods:run-1', source: 'airpods', distance_m: 0, avg_hr: 151, avg_pace_sec_per_km: null },
+			{ id: 'apple-watch:run-1', source: 'apple-watch', distance_m: 6000, avg_hr: 156, avg_pace_sec_per_km: 300 }
+		]);
+	});
+
+	it('splits Health Auto Export metrics, sleep, and workout heartRateData by device', () => {
+		const parsed = parseIngestPayload({
+			data: {
+				metrics: [
+					{
+						name: 'step_count',
+						units: 'count',
+						data: [
+							{ date: '2026-12-22 10:00:00 +0000', qty: 4000, source: "Nat's Apple Watch" },
+							{ date: '2026-12-22 12:00:00 +0000', qty: 1200, source: "Nat's iPhone" }
+						]
+					},
+					{
+						name: 'sleep_analysis',
+						units: 'hr',
+						data: [
+							{
+								source: 'Oura Ring Gen 4',
+								sleepStart: '2026-12-21 23:00:00 +0000',
+								sleepEnd: '2026-12-22 06:30:00 +0000',
+								deep: 1.5,
+								rem: 1.7,
+								core: 3.8,
+								awake: 0.5
+							}
+						]
+					}
+				],
+				workouts: [
+					{
+						id: 'hae-w-1',
+						source: "Nat's Apple Watch Ultra 2",
+						name: 'Outdoor Run',
+						start: '2026-12-22 08:00:00 +0000',
+						end: '2026-12-22 08:30:00 +0000',
+						duration: 1800,
+						distance: { qty: 5, units: 'km' },
+						heartRateData: [
+							{ date: '2026-12-22 08:00:00 +0000', Avg: 140, Max: 150, source: "Nat's Apple Watch" },
+							{ date: '2026-12-22 08:15:00 +0000', Avg: 156, Max: 162, source: "Nat's Apple Watch" },
+							{ date: '2026-12-22 08:00:00 +0000', Avg: 143, Max: 151, source: "Nat's AirPods Pro" },
+							{ date: '2026-12-22 08:15:00 +0000', Avg: 159, Max: 166, source: "Nat's AirPods Pro" }
+						]
+					}
+				]
+			}
+		});
+
+		expect(parsed.days).toEqual([
+			{ source: 'apple-watch', date: '2026-12-22', steps: 4000 },
+			{ source: 'iphone', date: '2026-12-22', steps: 1200 }
+		]);
+		expect(parsed.sleep[0]).toMatchObject({ source: 'oura', id: 'oura:sleep:2026-12-21T23:00:00_00:00' });
+		expect(parsed.workouts).toHaveLength(2);
+		expect(parsed.workouts[0]).toMatchObject({ source: 'apple-watch', id: 'apple-watch:hae-w-1', distance_m: 5000, avg_hr: 148 });
+		expect(parsed.workouts[0].detail?.samples).toHaveLength(2);
+		expect(parsed.workouts[1]).toMatchObject({ source: 'airpods', id: 'airpods:hae-w-1', distance_m: 0, avg_hr: 151, avg_pace_sec_per_km: null });
+		expect(parsed.workouts[1].detail).toMatchObject({
+			max_hr: 166,
+			samples: [
+				{ t: 0, hr: 143, pace_sec_per_km: null, elev_m: null, cadence: null },
+				{ t: 900, hr: 159, pace_sec_per_km: null, elev_m: null, cadence: null }
+			]
+		});
+	});
 });
