@@ -169,7 +169,8 @@ function mergeVitalsByDate(rows: DailyVitalsRow[], sourceFilter: string): Merged
 				date,
 				sources: [...new Set(list.map((x) => x.source))].sort(),
 				resting_hr: avg(list.map((x) => x.resting_hr), 0),
-				hrv_ms: avg(list.map((x) => x.hrv_ms), 1),
+				// Prefer one primary source (apple, else fitbit) because Apple SDNN and Fitbit RMSSD use different scales
+				hrv_ms: firstNonNull('hrv_ms'),
 				spo2_pct: avg(list.map((x) => x.spo2_pct), 1),
 				vo2_max: firstNonNull('vo2_max'),
 				respiratory_rate: avg(list.map((x) => x.respiratory_rate), 1),
@@ -180,10 +181,9 @@ function mergeVitalsByDate(rows: DailyVitalsRow[], sourceFilter: string): Merged
 		});
 }
 
-export interface ParsedSleepSession {
+export interface SleepSessionSibling {
 	id: string;
 	source: string;
-	date: string;
 	start_time: string;
 	end_time: string;
 	duration_sec: number;
@@ -196,6 +196,29 @@ export interface ParsedSleepSession {
 	stages: SleepStageInterval[];
 }
 
+export interface ParsedSleepSession extends SleepSessionSibling {
+	date: string;
+	sources: string[];
+	siblings: SleepSessionSibling[];
+}
+
+function toSleepSibling(row: SleepSessionRow): SleepSessionSibling {
+	return {
+		id: row.id,
+		source: row.source,
+		start_time: row.start_time,
+		end_time: row.end_time,
+		duration_sec: row.duration_sec,
+		in_bed_sec: row.in_bed_sec,
+		deep_sec: row.deep_sec,
+		rem_sec: row.rem_sec,
+		light_sec: row.light_sec,
+		awake_sec: row.awake_sec,
+		efficiency_pct: row.efficiency_pct,
+		stages: safeJsonParse<SleepStageInterval[]>(row.stages_json) ?? []
+	};
+}
+
 function pickPrimarySleepPerDate(rows: SleepSessionRow[], sourceFilter: string): ParsedSleepSession[] {
 	const filtered = sourceFilter === 'all' ? rows : rows.filter((r) => r.source === sourceFilter);
 	const byDate = new Map<string, SleepSessionRow[]>();
@@ -204,29 +227,31 @@ function pickPrimarySleepPerDate(rows: SleepSessionRow[], sourceFilter: string):
 		arr.push(r);
 		byDate.set(r.date, arr);
 	}
+	const rankSleep = (a: SleepSessionRow, b: SleepSessionRow) => {
+		const aHasStages = a.stages_json ? 1 : 0;
+		const bHasStages = b.stages_json ? 1 : 0;
+		return b.duration_sec - a.duration_sec || bHasStages - aHasStages;
+	};
 	return [...byDate.entries()]
 		.sort((a, b) => a[0].localeCompare(b[0]))
 		.map(([, list]) => {
 			// Pick longest main sleep session per wake date, preferring sessions with stage detail
-			const best = [...list].sort((a, b) => {
-				const aHasStages = a.stages_json ? 1 : 0;
-				const bHasStages = b.stages_json ? 1 : 0;
-				return b.duration_sec - a.duration_sec || bHasStages - aHasStages;
-			})[0];
+			const best = [...list].sort(rankSleep)[0];
+			const sources = [...new Set(list.map((x) => x.source))].sort();
+			const bestByOtherSource = new Map<string, SleepSessionRow>();
+			for (const r of list) {
+				if (r.source === best.source) continue;
+				const prev = bestByOtherSource.get(r.source);
+				if (!prev || rankSleep(r, prev) < 0) bestByOtherSource.set(r.source, r);
+			}
+			const siblings = [...bestByOtherSource.values()]
+				.sort((a, b) => a.source.localeCompare(b.source))
+				.map(toSleepSibling);
 			return {
-				id: best.id,
-				source: best.source,
+				...toSleepSibling(best),
 				date: best.date,
-				start_time: best.start_time,
-				end_time: best.end_time,
-				duration_sec: best.duration_sec,
-				in_bed_sec: best.in_bed_sec,
-				deep_sec: best.deep_sec,
-				rem_sec: best.rem_sec,
-				light_sec: best.light_sec,
-				awake_sec: best.awake_sec,
-				efficiency_pct: best.efficiency_pct,
-				stages: safeJsonParse<SleepStageInterval[]>(best.stages_json) ?? []
+				sources,
+				siblings
 			};
 		});
 }

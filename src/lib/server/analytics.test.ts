@@ -262,6 +262,67 @@ describe('granular health sync, ingest, analytics & private auth', () => {
 		expect(detail?.siblings[0].source).toBe('fitbit');
 	});
 
+	it('keeps primary HRV scale unblended and returns multi-source sleep siblings', async () => {
+		const db = makeMemoryDb();
+		await applySchema(db);
+
+		await applyIngest(
+			db,
+			parseIngestPayload({
+				source: 'fitbit',
+				day: { date: '2026-12-21', steps: 9000, resting_hr: 54, hrv_ms: 61.2 },
+				sleep: {
+					id: 'slp-fb',
+					start_time: '2026-12-20T23:00:00Z',
+					end_time: '2026-12-21T07:10:00Z',
+					deep_min: 95,
+					rem_min: 115,
+					light_min: 245,
+					awake_min: 35,
+					stages: [{ stage: 'deep', start_time: '2026-12-21T00:00:00Z', end_time: '2026-12-21T01:35:00Z', duration_sec: 5700 }]
+				}
+			})
+		);
+		await applyIngest(
+			db,
+			parseIngestPayload({
+				source: 'apple',
+				day: { date: '2026-12-21', steps: 6000, resting_hr: 56, hrv_ms: 74.8 },
+				sleep: {
+					id: 'slp-ap',
+					start_time: '2026-12-20T23:05:00Z',
+					end_time: '2026-12-21T07:05:00Z',
+					deep_min: 70,
+					rem_min: 105,
+					light_min: 280,
+					awake_min: 25,
+					stages: [{ stage: 'rem', start_time: '2026-12-21T03:00:00Z', end_time: '2026-12-21T04:45:00Z', duration_sec: 6300 }]
+				}
+			})
+		);
+
+		const allDaily = await getDailyAnalyticsSeries(db, { range: '30d', source: 'all', unit: 'km' });
+		const fbDaily = await getDailyAnalyticsSeries(db, { range: '30d', source: 'fitbit', unit: 'km' });
+		const apDaily = await getDailyAnalyticsSeries(db, { range: '30d', source: 'apple', unit: 'km' });
+
+		// RHR averages across sensors, HRV prefers apple (SDNN) without blending with fitbit (RMSSD)
+		expect(allDaily.points[0]).toMatchObject({ steps: 9000, resting_hr: 55, hrv_ms: 74.8 });
+		expect(fbDaily.points[0].hrv_ms).toBe(61.2);
+		expect(apDaily.points[0].hrv_ms).toBe(74.8);
+
+		const allSleep = await getSleepAnalytics(db, { range: '30d', source: 'all', unit: 'km' });
+		expect(allSleep.sessions).toHaveLength(1);
+		expect(allSleep.sessions[0].source).toBe('fitbit'); // longer duration
+		expect(allSleep.sessions[0].sources).toEqual(['apple', 'fitbit']);
+		expect(allSleep.sessions[0].siblings).toHaveLength(1);
+		expect(allSleep.sessions[0].siblings[0].source).toBe('apple');
+		expect(allSleep.sessions[0].siblings[0].stages).toHaveLength(1);
+
+		const apSleep = await getSleepAnalytics(db, { range: '30d', source: 'apple', unit: 'km' });
+		expect(apSleep.sessions[0].sources).toEqual(['apple']);
+		expect(apSleep.sessions[0].siblings).toEqual([]);
+	});
+
 	it('protects private API endpoints and emits no-store / noindex headers', async () => {
 		const config = {
 			appSecret: 'test-secret-32-bytes-long-123456',

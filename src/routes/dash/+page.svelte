@@ -36,6 +36,7 @@
 	const SLEEP_PAGE_SIZE = 14;
 
 	let selectedSleepDate = $state<string | null>(null);
+	let selectedSleepSource = $state<string | null>(null);
 	let workoutTypeFilter = $state<string>('all');
 	let workoutSortCol = $state<WorkoutSortCol>('date');
 	let workoutSortDir = $state<'asc' | 'desc'>('desc');
@@ -45,9 +46,15 @@
 	let sleepSortDir = $state<'asc' | 'desc'>('desc');
 	let sleepPage = $state(0);
 
+	function selectSleepNight(date: string) {
+		selectedSleepDate = date;
+		selectedSleepSource = null;
+	}
+
 	$effect(() => {
 		if (data.authed && data.selectedNight) {
 			selectedSleepDate = data.selectedNight;
+			selectedSleepSource = null;
 		}
 	});
 
@@ -60,6 +67,23 @@
 		}
 		return data.sleep.sessions[0] ?? null;
 	});
+
+	const hypnogramOptions = $derived(
+		activeSleepNight
+			? [activeSleepNight, ...activeSleepNight.siblings].sort((a, b) => a.source.localeCompare(b.source))
+			: []
+	);
+
+	const activeHypnogramSession = $derived.by(() => {
+		if (!activeSleepNight) return null;
+		if (selectedSleepSource) {
+			const match = hypnogramOptions.find((o) => o.source === selectedSleepSource);
+			if (match) return match;
+		}
+		return activeSleepNight;
+	});
+
+	const fmtUtcClock = (iso: string) => iso.slice(11, 16);
 
 	const filterHref = (
 		overrides: Partial<{ range: string; unit: string; source: string; tab: string; night: string }>
@@ -476,36 +500,99 @@
 					selectedDate={activeSleepNight?.date ?? null}
 					height={260}
 					onSelect={(d) => {
-						selectedSleepDate = d;
+						selectSleepNight(d);
 					}}
 				/>
 			</Card.Content>
 		</Card.Root>
 
-		{#if activeSleepNight}
+		{#if activeSleepNight && activeHypnogramSession}
 			<Card.Root>
 				<Card.Header>
 					<Card.Title>Hypnogram — {activeSleepNight.date}</Card.Title>
 					<Card.Description>
-						{fmtDurationHM(activeSleepNight.duration_sec)} asleep ·
-						Deep {fmtDurationHM(activeSleepNight.deep_sec)} ·
-						REM {fmtDurationHM(activeSleepNight.rem_sec)} ·
-						Light {fmtDurationHM(activeSleepNight.light_sec)} ·
-						Awake {fmtDurationHM(activeSleepNight.awake_sec)}
-						{#if activeSleepNight.efficiency_pct !== null} · {activeSleepNight.efficiency_pct}% eff{/if}
+						{fmtDurationHM(activeHypnogramSession.duration_sec)} asleep ·
+						Deep {fmtDurationHM(activeHypnogramSession.deep_sec)} ·
+						REM {fmtDurationHM(activeHypnogramSession.rem_sec)} ·
+						Light {fmtDurationHM(activeHypnogramSession.light_sec)} ·
+						Awake {fmtDurationHM(activeHypnogramSession.awake_sec)}
+						{#if activeHypnogramSession.efficiency_pct !== null} · {activeHypnogramSession.efficiency_pct}% eff{/if}
 					</Card.Description>
 					<Card.Action>
-						<Badge variant="outline">{activeSleepNight.source}</Badge>
+						{#if hypnogramOptions.length > 1}
+							<div class="no-print inline-flex items-center gap-0.5 rounded-lg border border-border bg-muted p-0.5" role="group" aria-label="Hypnogram source">
+								{#each hypnogramOptions as opt}
+									<button
+										type="button"
+										class="cursor-pointer rounded-md px-2.5 py-1 text-xs font-medium whitespace-nowrap transition-colors {activeHypnogramSession.source === opt.source ? 'bg-background text-foreground shadow-xs' : 'text-muted-foreground hover:text-foreground'}"
+										onclick={() => {
+											selectedSleepSource = opt.source;
+										}}
+									>{opt.source}</button>
+								{/each}
+							</div>
+						{:else}
+							<Badge variant="outline">{activeHypnogramSession.source}</Badge>
+						{/if}
 					</Card.Action>
 				</Card.Header>
 				<Card.Content>
 					<SleepHypnogram
-						stages={activeSleepNight.stages}
-						startTime={activeSleepNight.start_time}
-						endTime={activeSleepNight.end_time}
+						stages={activeHypnogramSession.stages}
+						startTime={activeHypnogramSession.start_time}
+						endTime={activeHypnogramSession.end_time}
 					/>
 				</Card.Content>
 			</Card.Root>
+
+			{#if activeSleepNight.siblings.length > 0}
+				<Card.Root>
+					<Card.Header>
+						<Card.Title>Multi-Source Sleep Comparison</Card.Title>
+						<Card.Description>Overlapping recordings for {activeSleepNight.date}; click a row to switch the hypnogram above</Card.Description>
+					</Card.Header>
+					<Card.Content>
+						<Table.Root class="tabular-nums">
+							<Table.Header>
+								<Table.Row>
+									<Table.Head>Source</Table.Head>
+									<Table.Head>Window (UTC)</Table.Head>
+									<Table.Head class="text-right">Asleep</Table.Head>
+									<Table.Head class="text-right">Deep</Table.Head>
+									<Table.Head class="text-right">REM</Table.Head>
+									<Table.Head class="text-right">Light</Table.Head>
+									<Table.Head class="text-right">Awake</Table.Head>
+									<Table.Head class="text-right">Eff</Table.Head>
+								</Table.Row>
+							</Table.Header>
+							<Table.Body>
+								{#each hypnogramOptions as opt}
+									<Table.Row
+										class="cursor-pointer {activeHypnogramSession.source === opt.source ? 'bg-muted/70' : ''}"
+										onclick={() => {
+											selectedSleepSource = opt.source;
+										}}
+									>
+										<Table.Cell>
+											<Badge variant={opt.source === activeSleepNight.source ? 'secondary' : 'outline'}>{opt.source}</Badge>
+											{#if opt.source === activeSleepNight.source}
+												<span class="ml-1 text-xs text-muted-foreground">(primary)</span>
+											{/if}
+										</Table.Cell>
+										<Table.Cell>{fmtUtcClock(opt.start_time)}–{fmtUtcClock(opt.end_time)}</Table.Cell>
+										<Table.Cell class="text-right">{fmtDurationHM(opt.duration_sec)}</Table.Cell>
+										<Table.Cell class="text-right">{fmtDurationHM(opt.deep_sec)}</Table.Cell>
+										<Table.Cell class="text-right">{fmtDurationHM(opt.rem_sec)}</Table.Cell>
+										<Table.Cell class="text-right">{fmtDurationHM(opt.light_sec)}</Table.Cell>
+										<Table.Cell class="text-right">{fmtDurationHM(opt.awake_sec)}</Table.Cell>
+										<Table.Cell class="text-right">{opt.efficiency_pct !== null ? `${opt.efficiency_pct}%` : '—'}</Table.Cell>
+									</Table.Row>
+								{/each}
+							</Table.Body>
+						</Table.Root>
+					</Card.Content>
+				</Card.Root>
+			{/if}
 		{/if}
 
 		<Card.Root>
@@ -546,7 +633,7 @@
 							<Table.Row
 								class="cursor-pointer {activeSleepNight?.date === n.date ? 'bg-muted/70' : ''}"
 								onclick={() => {
-									selectedSleepDate = n.date;
+									selectSleepNight(n.date);
 								}}
 							>
 								<Table.Cell class="font-medium">{n.date}</Table.Cell>
@@ -556,7 +643,13 @@
 								<Table.Cell class="text-right">{fmtDurationHM(n.light_sec)}</Table.Cell>
 								<Table.Cell class="text-right">{fmtDurationHM(n.awake_sec)}</Table.Cell>
 								<Table.Cell class="text-right">{n.efficiency_pct !== null ? `${n.efficiency_pct}%` : '—'}</Table.Cell>
-								<Table.Cell><Badge variant="outline">{n.source}</Badge></Table.Cell>
+								<Table.Cell>
+									<div class="flex flex-wrap gap-1">
+										{#each n.sources as src}
+											<Badge variant="outline">{src}</Badge>
+										{/each}
+									</div>
+								</Table.Cell>
 							</Table.Row>
 						{/each}
 					</Table.Body>
