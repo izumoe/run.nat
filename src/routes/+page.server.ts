@@ -7,8 +7,6 @@ export const load: PageServerLoad = async ({ url }) => {
 	return {
 		title: vm.siteTitle,
 		text: renderPreText(vm),
-		source: vm.source,
-		availableSources: vm.availableSources,
 		range: vm.range,
 		unit: vm.unit,
 		metric: vm.metric,

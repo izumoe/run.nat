@@ -81,9 +81,9 @@ describe('stats & pre renderer', () => {
 		});
 
 		const text = renderPreText(merged);
-		expect(text).toContain('apple+fitbit');
-		expect(text).toContain('  apple');
-		expect(text).toContain('  fitbit');
+		expect(text).not.toContain('apple+fitbit');
+		expect(text).not.toContain('  apple');
+		expect(text).not.toContain('  fitbit');
 
 		const appleOnly = buildStatsViewModel(multiDaily, multiWorkouts, {
 			siteTitle: 'run.nat',
@@ -95,7 +95,8 @@ describe('stats & pre renderer', () => {
 		});
 		expect(appleOnly.totals.runs).toBe(3);
 		const appleText = renderPreText(appleOnly);
-		expect(appleText.startsWith('run.nat [apple]\n')).toBe(true);
+		expect(appleText.startsWith('run.nat\n')).toBe(true);
+		expect(appleText).not.toContain('[apple]');
 		expect(appleText).not.toContain('fitbit');
 	});
 
@@ -122,6 +123,6 @@ describe('stats & pre renderer', () => {
 			active_zone_minutes: 33,
 			sources: ['airpods', 'apple-watch', 'fitbit']
 		});
-		expect(renderPreText(vm)).toContain('airpods+apple-watch+fitbit');
+		expect(renderPreText(vm)).not.toContain('airpods+apple-watch+fitbit');
 	});
 });

@@ -10,14 +10,12 @@
 			range: typeof data.range;
 			unit: typeof data.unit;
 			metric: typeof data.metric;
-			source: typeof data.source;
 		}>
 	) =>
 		`/${queryHref({
 			range: overrides.range ?? data.range,
 			unit: overrides.unit ?? data.unit,
 			metric: overrides.metric ?? data.metric,
-			source: overrides.source ?? data.source,
 			defaultUnit: data.defaultUnit
 		})}`;
 	const txtHref = $derived(
@@ -25,7 +23,6 @@
 			range: data.range,
 			unit: data.unit,
 			metric: data.metric,
-			source: data.source,
 			defaultUnit: data.defaultUnit
 		})}`
 	);
@@ -54,14 +51,6 @@
 			<a href={href({ metric: 'distance' })} class={{ active: data.metric === 'distance' }}>dist</a>
 			<a href={href({ metric: 'steps' })} class={{ active: data.metric === 'steps' }}>steps</a>
 		</span>
-		{#if data.availableSources.length > 1}
-			<span class="grp">
-				<a href={href({ source: 'all' })} class={{ active: data.source === 'all' }}>all</a>
-				{#each data.availableSources as src}
-					<a href={href({ source: src })} class={{ active: data.source === src }}>{src}</a>
-				{/each}
-			</span>
-		{/if}
 		<span class="grp">
 			<a href={txtHref}>txt</a>
 		</span>

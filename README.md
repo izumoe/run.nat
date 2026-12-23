@@ -2,7 +2,7 @@
 
 Minimal, zero-JS, SSR-first **Fitbit / Google Health API v4 + Apple Health** stats server inspired by `goeo.run` — built with **SvelteKit 3 + Svelte 5 + plain SQL**.
 
-- **`/`** — sparse monospace `<pre>` HTML (public summary, 26-week heatmap, monthly strip, recent workouts without fake titles, recent daily stats, optional `?source=` filter when multiple sources exist — zero JS, zero Tailwind, no sleep/vitals)
+- **`/`** — sparse monospace `<pre>` HTML (public summary, 26-week heatmap, monthly strip, recent workouts without fake titles, recent daily stats; multiple devices are merged cleanly without exposing device tags or filters — zero JS, zero Tailwind, no sleep/vitals)
 - **`curl https://run.nat.vg/`** (or **`/plain`**) — raw `text/plain; charset=utf-8`
 - **`/dash`** — private cookie-locked **`shadcn-svelte`** + Tailwind v4 analytics dashboard (Overview, Sleep + interactive hypnogram, Vitals & Recovery, Workouts + per-workout HR/pace curves, zones, splits, and multi-source comparison)
 - **`/api/v1/*`** — private JSON API (`summary`, `daily`, `sleep`, `workouts`, `workouts/:id`) protected by admin cookie or `API_SECRET` / `INGEST_SECRET` (`cache-control: private, no-store`, `x-robots-tag: noindex, nofollow`)
@@ -51,7 +51,7 @@ Push workouts, daily totals, vitals, and sleep from **Apple Shortcuts**, a **Swi
 
 - Set `INGEST_SECRET` in env and send `Authorization: Bearer <INGEST_SECRET>` (or `X-API-Key: <INGEST_SECRET>`).
 - Pass `device` or `source` at the top level or per item (normalized into slugs like `apple-watch`, `airpods`, `fitbit`, `oura`, `garmin`, `pixel-watch`). Sources are stored independently in `daily_activity`, `daily_vitals`, `sleep_sessions`, and `workouts` — wearing Watch + AirPods + Fitbit preserves all three records individually.
-- On `/` and `/plain`, multiple devices are merged automatically (`max` daily totals, cross-device workout deduplication with missing-field backfill) with compact tags (`airpods+apple-watch+fitbit`) and a `?source=` filter once >1 device exists.
+- On `/` and `/plain`, multiple devices are merged automatically (`max` daily totals, cross-device workout deduplication with missing-field backfill) without displaying device tags or source filters; per-device filtering and comparisons stay on private `/dash` and `/api/v1/*`.
 
 ```json
 {

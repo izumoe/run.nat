@@ -22,7 +22,7 @@ export async function loadStats(url: URL): Promise<{ vm: StatsViewModel; default
 		vm: buildStatsViewModel(daily, workouts, {
 			siteTitle: config.siteTitle,
 			demoMode: demoFlag === 'true',
-			source: parsed.source,
+			source: 'all',
 			range: parsed.range,
 			unit: parsed.unit,
 			metric: parsed.metric

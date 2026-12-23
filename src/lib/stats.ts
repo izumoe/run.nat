@@ -248,15 +248,14 @@ export function dedupeWorkoutsAcrossSources(rows: WorkoutRow[]): DisplayWorkout[
 export function parseQuery(
 	url: URL,
 	defaultUnit: Unit
-): { range: RangeKey; unit: Unit; metric: HeatmapMetric; source: string } {
+): { range: RangeKey; unit: Unit; metric: HeatmapMetric } {
 	const r = url.searchParams.get('range');
 	const u = url.searchParams.get('unit');
 	const m = url.searchParams.get('metric');
 	return {
 		range: r === '90d' || r === 'all' || r === 'ytd' ? r : 'ytd',
 		unit: u === 'mi' ? 'mi' : u === 'km' ? 'km' : defaultUnit,
-		metric: m === 'steps' ? 'steps' : 'distance',
-		source: normalizeSourceParam(url.searchParams.get('source'))
+		metric: m === 'steps' ? 'steps' : 'distance'
 	};
 }
 
@@ -264,14 +263,12 @@ export function queryHref(params: {
 	range: RangeKey;
 	unit: Unit;
 	metric: HeatmapMetric;
-	source?: string;
 	defaultUnit: Unit;
 }): string {
 	const sp = new URLSearchParams();
 	if (params.range !== 'ytd') sp.set('range', params.range);
 	if (params.unit !== params.defaultUnit) sp.set('unit', params.unit);
 	if (params.metric !== 'distance') sp.set('metric', params.metric);
-	if (params.source && params.source !== 'all') sp.set('source', params.source);
 	const qs = sp.toString();
 	return qs ? `?${qs}` : '';
 }
@@ -486,7 +483,6 @@ export function buildStatsViewModel(
 
 export function renderPreText(vm: StatsViewModel): string {
 	const u = vm.unit;
-	const showSources = vm.availableSources.length > 1 && vm.source === 'all';
 	const summary = [
 		[
 			vm.rangeLabel,
@@ -533,8 +529,7 @@ export function renderPreText(vm: StatsViewModel): string {
 		const pace = w.distance_m >= 500 ? padL(fmtPace(w.avg_pace_sec_per_km, u), 5) : '    —';
 		const hr = w.avg_hr ? `${padL(String(w.avg_hr), 3)}bpm` : '   —  ';
 		const azm = `${padL(String(w.active_zone_minutes), 3)}azm`;
-		const src = showSources ? `  ${w.sources.join('+')}` : '';
-		return `${w.date}  ${padR(w.type, 4)}  ${dist}  ${time}  ${pace}  ${hr}  ${azm}${src}`;
+		return `${w.date}  ${padR(w.type, 4)}  ${dist}  ${time}  ${pace}  ${hr}  ${azm}`;
 	});
 
 	// Recent daily activity
@@ -544,11 +539,10 @@ export function renderPreText(vm: StatsViewModel): string {
 		const dist = padL(fmtDist(d.distance_m, u, 1), 5);
 		const flr = `${padL(String(Math.round(d.floors)), 2)}f`;
 		const azm = `${padL(String(d.active_zone_minutes), 3)}azm`;
-		const src = showSources ? `  ${d.sources.join('+')}` : '';
-		return `${d.date}  ${steps}  ${dist}  ${flr}  ${azm}${src}`;
+		return `${d.date}  ${steps}  ${dist}  ${flr}  ${azm}`;
 	});
 
-	const title = `${vm.siteTitle}${vm.demoMode ? ' [demo]' : ''}${vm.source !== 'all' ? ` [${vm.source}]` : ''}`;
+	const title = `${vm.siteTitle}${vm.demoMode ? ' [demo]' : ''}`;
 	const parts: string[] = [title, summary, heatLines.join('\n')];
 	if (monthLines.length > 0) parts.push(monthLines.join('\n'));
 	parts.push(workoutLines.length > 0 ? `workouts\n${workoutLines.join('\n')}` : 'workouts\n—');
